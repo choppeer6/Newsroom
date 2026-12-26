@@ -9,6 +9,7 @@ from typing import Any, Protocol
 import httpx
 
 from app.core.config import Settings, get_settings
+from app.core.proxy import create_async_client
 from app.core.retries import SEARCH_INTERFACE, consume_retry
 
 TAVILY_ENDPOINT = "https://api.tavily.com/search"
@@ -75,13 +76,15 @@ class TavilySearchTool:
             "include_answer": False,
             "include_raw_content": False,
         }
-        # trust_env=False keeps a malformed local HTTP_PROXY from breaking API calls.
+        # Proxy is resolved explicitly (OUTBOUND_PROXY / system proxy) while
+        # trust_env stays off, so a malformed local HTTP_PROXY cannot break calls.
         last_error: SearchError | None = None
         response: httpx.Response | None = None
-        async with httpx.AsyncClient(
+        async with create_async_client(
+            self._settings,
+            TAVILY_ENDPOINT,
             timeout=self._timeout,
             transport=self._transport,
-            trust_env=False,
         ) as client:
             for attempt in range(_MAX_ATTEMPTS):
                 try:

@@ -289,3 +289,26 @@ def test_reporter_uses_shared_retrieval_and_keeps_internal_locator():
     assert internal.locator == "file:doc-1#chunk-1"
     assert internal.chunk_id == "chunk-1"
     assert web.url == "https://example.com/source"
+
+
+class FailingRetrieval:
+    async def retrieve(self, query: str, max_results: int = 5):
+        return RetrievalBatch(issues=["网络检索失败：搜索服务请求失败：ConnectTimeout"])
+
+
+def test_reporter_surfaces_retrieval_failure_instead_of_empty_sources():
+    llm = FakeLLM([{"queries": ["高校人工智能案例"]}])
+    agent = ReporterAgent(llm=llm, retrieval=FailingRetrieval())
+
+    output = run_agent(
+        agent,
+        ReporterInput(task_id="TASK_001", editorial_plan=make_plan()),
+    )
+
+    assert output.status == AgentStatus.FAILED
+    assert output.error is not None
+    assert output.error.code == "SEARCH_FAILED"
+    assert "ConnectTimeout" in output.error.message
+    assert output.error.retryable is True
+    # 检索失败时不应继续调用 LLM 撰写初稿。
+    assert len(llm.calls) == 1
