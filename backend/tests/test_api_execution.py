@@ -130,6 +130,7 @@ def test_execute_returns_accepted_then_finishes_in_background():
 
         data = wait_for_status(client, task_id, "PENDING_REVIEW")
         assert data["article_version"] == 2
+        assert data["editorial_plan"] == PLAN
         assert data["latest_special_check"]["result"] == "PASSED"
         assert data["delivery"]["article_version"] == 2
 

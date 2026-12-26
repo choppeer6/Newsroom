@@ -1,5 +1,9 @@
 import asyncio
 
+from tests.auth_client import TestClient
+
+from app.core.config import Settings
+from app.main import create_app
 from app.schemas.domain import TaskRequirements
 from app.schemas.enums import TaskStatus, WorkflowStage
 from app.services.task_service import TaskService
@@ -34,7 +38,34 @@ def test_health(client):
     body = response.json()
     assert body["code"] == 0
     assert body["data"]["status"] == "ok"
+    assert isinstance(body["data"]["llm_model"], str) and body["data"]["llm_model"]
+    assert isinstance(body["data"]["max_revision_rounds"], int)
     assert body["request_id"] == response.headers["X-Request-ID"]
+
+
+def test_health_reflects_custom_settings():
+    custom_settings = Settings(
+        _env_file=None,
+        llm_model="deepseek-chat",
+        max_revision_rounds=4,
+    )
+    app = create_app(settings=custom_settings, task_store=InMemoryTaskStore())
+    with TestClient(app) as custom_client:
+        response = custom_client.get("/api/news/health")
+
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert data["llm_model"] == "deepseek-chat"
+    assert data["max_revision_rounds"] == 4
+
+
+def test_openapi_schema_exposes_editorial_plan_and_health_fields(client):
+    response = client.get("/openapi.json")
+    assert response.status_code == 200
+    schemas = response.json()["components"]["schemas"]
+    assert "editorial_plan" in schemas["TaskDetail"]["properties"]
+    assert "llm_model" in schemas["HealthData"]["properties"]
+    assert "max_revision_rounds" in schemas["HealthData"]["properties"]
 
 
 def test_create_and_get_task(client):
@@ -52,6 +83,7 @@ def test_create_and_get_task(client):
     assert data["current_stage"] == "created"
     assert data["description"] == SAMPLE_TASK["description"]
     assert data["requirements"]["focus"] == SAMPLE_TASK["requirements"]["focus"]
+    assert data["editorial_plan"] is None
     assert data["paused"] is False
     assert data["revision_round"] == 0
     assert data["latest_fact_check"] is None
