@@ -35,7 +35,7 @@
   }
   .brand h1 { font-size: 19px; letter-spacing: .5px; }
   .brand p { margin: 0; color: var(--muted); font-size: 12px; }
-  .env { display: flex; gap: 8px; flex-wrap: wrap; }
+  .env { display: flex; gap: 8px; flex-wrap: wrap; margin-left: auto; }
   .badge {
     border: 1px solid var(--line); border-radius: 999px; padding: 3px 10px;
     font-size: 12px; color: var(--muted); background: #fff;
@@ -182,6 +182,43 @@
   }
   #toast.show { opacity: 1; }
   code { background: #f1ece1; border-radius: 4px; padding: 1px 5px; font-size: 12px; }
+  [hidden] { display: none !important; }
+  .account-nav { display: flex; align-items: center; gap: 16px; font-size: 13px; }
+  .account-nav .btn { padding: 7px 12px; font-weight: 400; border-color: var(--line); }
+  #account-name { max-width: 14em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .text-btn {
+    color: var(--accent); background: none; border: 0; padding: 0;
+    font: inherit; cursor: pointer; text-decoration: underline; text-underline-offset: 4px;
+  }
+  .account-nav .text-btn { color: var(--ink); }
+  .account-screen { min-height: calc(100vh - 82px); display: grid; place-items: center; padding: 34px 16px 64px; }
+  .account-card {
+    width: 412px; padding: 34px; border: 1px solid var(--line); border-radius: 12px;
+    background: var(--card); box-shadow: 0 6px 22px #36271008;
+  }
+  .account-kicker {
+    display: flex; align-items: center; gap: 10px; color: var(--accent);
+    font: bold 11px Georgia, serif; letter-spacing: 2px;
+  }
+  .account-kicker::before { content: ""; width: 21px; height: 2px; background: currentColor; }
+  .account-card h2 { font-size: 26px; margin: 10px 0 4px; }
+  .account-card .lead { margin-bottom: 24px; }
+  .account-card label { color: var(--ink); font-size: 13px; margin-bottom: 16px; }
+  .account-card input { height: 44px; margin-top: 5px; font-size: 14px; }
+  .account-card small { display: block; margin-top: 4px; font-size: 12px; color: var(--muted); }
+  .account-card .btn { height: 46px; }
+  .account-foot { margin-top: 20px; text-align: center; color: var(--muted); font-size: 13px; }
+  #account-message:not(:empty) { color: var(--green); font-size: 13px; margin-bottom: 12px; }
+  #account-message.error:not(:empty) { color: var(--accent); }
+  .account-card label[for=password] { margin-bottom: 0; }
+  .password-wrap { position: relative; display: block; margin-bottom: 16px; }
+  .password-wrap input { padding-right: 46px; }
+  #show-secret {
+    color: var(--muted); position: absolute; right: 1px; top: 6px; width: 42px; height: 42px;
+    background: transparent; border: 0; cursor: pointer; display: grid; place-items: center;
+  }
+  #show-secret[aria-pressed="false"] .slash { display: none; }
+  button:focus-visible { outline: 2px solid #cbb98f; outline-offset: 3px; }
 </style>
 </head>
 <body>
@@ -190,13 +227,59 @@
     <span class="mark">AI</span>
     <div>
       <h1>AI Newsroom</h1>
-      <p>多智能体采编工作流 · 联调台（临时演示页，正式前端见第 6 周）</p>
+      <p>多智能体新闻编辑部 · 采编工作台</p>
     </div>
   </div>
-  <div class="env" id="env"><span class="badge">加载配置中…</span></div>
+  <div class="env" id="env" hidden></div>
+  <nav class="account-nav" id="account-nav" aria-label="账号操作" hidden>
+    <span id="account-name"></span>
+    <button class="text-btn" type="button" id="change-password">修改密码</button>
+    <button class="btn ghost" type="button" id="logout">退出登录</button>
+  </nav>
 </header>
 
-<main class="layout">
+<main class="account-screen" id="account-screen">
+  <p class="muted" role="status" id="session-check">正在检查登录状态…</p>
+  <section class="account-card" id="account-card" aria-labelledby="account-title" hidden>
+    <div class="account-kicker">NEWSROOM</div>
+    <h2 id="account-title">登录编辑部</h2>
+    <p class="lead" id="account-caption"></p>
+    <form id="account-form" method="post">
+      <label id="username-field">用户名
+        <input id="username" autocomplete="username" required maxlength="64" pattern="[a-zA-Z0-9_.\x2d]{3,64}"
+               placeholder="请输入用户名" title="3 至 64 个英文字母、数字、点、下划线或短横线">
+        <small id="username-help" hidden>3 至 64 位，支持英文字母、数字、点、下划线和短横线</small>
+      </label>
+      <label id="display-field" hidden>显示名称
+        <input id="display-name" autocomplete="nickname" required maxlength="64" placeholder="你在编辑部使用的名字" disabled>
+      </label>
+      <label id="old-field" hidden>原密码
+        <input id="old-password" type="password" autocomplete="current-password" required maxlength="128" placeholder="请输入原密码" disabled>
+      </label>
+      <label for="password" id="password-label">密码</label>
+      <span class="password-wrap">
+        <input id="password" type="password" autocomplete="current-password" required maxlength="128" placeholder="请输入密码">
+        <button id="show-secret" type="button" aria-label="显示密码" aria-pressed="false">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+            <path d="M2 12Q12 -3 22 12Q12 27 2 12Z"/><path class="slash" d="M3 3L21 21"/>
+            <circle cx="12" cy="12" r="3"/>
+          </svg>
+        </button>
+      </span>
+      <label id="confirm-field" hidden>确认密码
+        <input id="confirm-password" type="password" autocomplete="new-password" required minlength="8" maxlength="128" placeholder="请再次输入密码" disabled>
+      </label>
+      <div id="account-message" role="status" aria-live="polite"></div>
+      <button class="btn block" id="account-submit" type="submit">登录</button>
+    </form>
+    <div class="account-foot"><span id="account-hint"></span>
+      <button class="text-btn" id="account-switch" type="button"></button>
+    </div>
+  </section>
+</main>
+
+<template id="workspace-template">
+<main class="layout" id="workspace">
   <aside class="composer">
     <h2>发起采编任务</h2>
     <form id="start-form">
@@ -208,7 +291,7 @@
       </div>
       <label>关注角度（逗号分隔）<input id="focus" value="应用案例, 教学效果, 风险与治理"></label>
       <button class="btn block" id="start-btn" type="submit">开始采编</button>
-      <p class="hint">真实调用 DeepSeek 与 Tavily，完整流程通常 1–3 分钟。页面会自动轮询进度。</p>
+      <p class="hint">采编会调用已配置的模型和搜索服务。联调任务临时保存，后端重启后会清除。</p>
     </form>
   </aside>
 
@@ -251,11 +334,11 @@
     </div>
   </section>
 </main>
+</template>
 
-<div id="toast"></div>
+<div id="toast" role="status"></div>
 
 <script>
-const API = "/api/news/demo";
 const STAGES = [
   ["created", "立项"],
   ["chief_planning", "选题规划"],
@@ -299,8 +382,6 @@ let timer = null;
 let attentionKey = null;
 let submitting = false;
 
-const STORAGE_KEY = "newsroom.demo.task";
-
 const $ = (id) => document.getElementById(id);
 const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (ch) => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
@@ -315,26 +396,166 @@ function toast(message) {
   el._hide = setTimeout(() => el.classList.remove("show"), 3600);
 }
 
-let accessToken;
-async function call(path, options = {}) {
-  if (!accessToken) {
-    const session = await fetch("/api/news/auth/restore", {
-      method: "POST", headers: { "X-Newsroom-Request": "restore" }
-    });
-    if (!session.ok) throw new Error("请先在同一站点的 Newsroom 前端登录，再打开联调台");
-    accessToken = (await session.json()).data.access_token;
-  }
-  const res = await fetch(API + path, {
-    headers: { "Content-Type": "application/json", Authorization: "Bearer " + accessToken },
-    ...options
+// 会话令牌只放在内存中。刷新页面时由 HttpOnly Cookie 恢复。
+let session = null;
+let formMode = "login";
+const form = $("account-form");
+
+async function request(path, options = {}) {
+  const active = session;
+  const headers = { ...options.headers };
+  if (options.body) headers["Content-Type"] = "application/json";
+  if (active) headers.Authorization = "Bearer " + active.token;
+  const res = await fetch("/api/news" + path, {
+    ...options, headers, signal: active?.controller.signal
   });
-  let body = null;
-  try { body = await res.json(); } catch (_) { /* ignore */ }
-  if (!res.ok || (body && body.code !== 0)) {
-    throw new Error((body && (body.message || "请求失败")) || `HTTP ${res.status}`);
+  const body = await res.json().catch(() => null);
+  if (active && res.status === 401 && active === session) {
+    leaveWorkspace("登录已失效，请重新登录。");
   }
-  return body ? body.data : null;
+  if (active !== session) throw new DOMException("会话已切换", "AbortError");
+  if (!res.ok || body?.code !== 0) {
+    const error = new Error(body?.message || "请求失败，请稍后重试。");
+    error.status = res.status;
+    throw error;
+  }
+  return body.data;
 }
+
+function call(path, options) {
+  return request("/demo" + path, options);
+}
+
+function accountMessage(text, error = false) {
+  $("account-message").classList.toggle("error", error);
+  $("account-message").textContent = text;
+}
+
+function revealPassword(visible) {
+  $("password").type = visible ? "text" : "password";
+  $("show-secret").setAttribute("aria-pressed", String(visible));
+  $("show-secret").setAttribute("aria-label", visible ? "隐藏密码" : "显示密码");
+}
+
+function showAccount(mode, notice = "") {
+  formMode = mode;
+  const register = mode === "register";
+  const change = mode === "change-password";
+  const login = mode === "login";
+  form.reset();
+  revealPassword(false);
+  $("session-check").hidden = true;
+  $("account-screen").hidden = $("account-card").hidden = false;
+  $("change-password").hidden = change;
+  if ($("workspace")) $("workspace").hidden = true;
+  $("account-title").textContent = change ? "修改密码" : register ? "创建账号" : "登录编辑部";
+  $("account-caption").textContent = change ? "修改后，所有设备都需要重新登录。" :
+    register ? "注册后即可登录采编工作台。" : "登录后进入采编工作台，开始采写和审阅稿件。";
+  $("username-field").hidden = $("username").disabled = change;
+  $("username-help").hidden = !register;
+  $("display-field").hidden = $("display-name").disabled = !register;
+  $("old-field").hidden = $("old-password").disabled = !change;
+  $("confirm-field").hidden = $("confirm-password").disabled = login;
+  $("password-label").textContent = change ? "新密码" : "密码";
+  $("password").autocomplete = login ? "current-password" : "new-password";
+  $("password").minLength = login ? 1 : 8;
+  $("password").placeholder = login ? "请输入密码" : "8 至 128 个字符";
+  $("account-submit").textContent = change ? "保存新密码" : register ? "注册" : "登录";
+  $("account-hint").textContent = change ? "" : register ? "已有账号？" : "还没有账号？";
+  $("account-switch").textContent = change ? "返回采编工作台" : register ? "返回登录" : "注册账号";
+  accountMessage(notice);
+}
+
+function showWorkspace() {
+  form.reset();
+  $("account-screen").hidden = true;
+  $("workspace").hidden = $("change-password").hidden = false;
+}
+
+function enterWorkspace(data) {
+  session = {
+    token: data.access_token,
+    controller: new AbortController(),
+    taskKey: "newsroom.demo.task." + data.user.id,
+    expiry: setTimeout(() => leaveWorkspace("登录已过期，请重新登录。"), data.expires_in * 1000)
+  };
+  $("account-name").textContent = data.user.display_name;
+  $("account-nav").hidden = $("env").hidden = false;
+  $("workspace-template").after($("workspace-template").content.cloneNode(true));
+  $("start-form").addEventListener("submit", startTask);
+  showWorkspace();
+  renderPipeline(null);
+  loadMeta();
+  restoreTask();
+}
+
+function leaveWorkspace(message) {
+  stopPolling();
+  clearTimeout(session.expiry);
+  session.controller.abort();
+  session = null;
+  taskId = attentionKey = null;
+  submitting = false;
+  $("workspace").remove();
+  $("account-nav").hidden = $("env").hidden = true;
+  $("account-name").textContent = $("env").textContent = "";
+  $("toast").classList.remove("show");
+  $("toast").textContent = "";
+  showAccount("login", message);
+}
+
+$("show-secret").onclick = () => revealPassword($("password").type === "password");
+$("change-password").onclick = () => showAccount("change-password");
+$("account-switch").onclick = () => {
+  if (session) showWorkspace();
+  else showAccount(formMode === "login" ? "register" : "login");
+};
+
+form.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const submit = $("account-submit");
+  if (submit.disabled) return;
+  const username = $("username").value.trim();
+  const password = $("password").value;
+  const displayName = $("display-name").value.trim();
+  if (formMode !== "login") {
+    if (!password.trim()) return accountMessage("密码不能全为空格", true);
+    if (password !== $("confirm-password").value) return accountMessage("两次输入的密码不一致", true);
+    if (formMode === "register" && !displayName) return accountMessage("请输入显示名称", true);
+  }
+  const payload = formMode === "change-password"
+    ? { old_password: $("old-password").value, new_password: password }
+    : { username, password };
+  if (formMode === "register") payload.display_name = displayName;
+  submit.disabled = $("account-switch").disabled = $("logout").disabled = true;
+  accountMessage("");
+  try {
+    const data = await request("/auth/" + formMode, { method: "POST", body: JSON.stringify(payload) });
+    if (formMode === "login") enterWorkspace(data);
+    else if (formMode === "change-password") leaveWorkspace("密码已修改，请使用新密码登录。");
+    else {
+      showAccount("login", "注册成功，请登录。");
+      $("username").value = username;
+      $("password").focus();
+    }
+  } catch (err) {
+    if (err.name !== "AbortError") accountMessage(err.status ? err.message : "无法连接编辑部，请检查网络后重试。", true);
+  } finally {
+    submit.disabled = $("account-switch").disabled = $("logout").disabled = false;
+  }
+});
+
+$("logout").onclick = async () => {
+  $("logout").disabled = $("change-password").disabled = $("account-submit").disabled = true;
+  try {
+    await request("/auth/logout", { method: "POST" });
+    leaveWorkspace("已退出登录。");
+  } catch (err) {
+    if (err.name !== "AbortError") toast("退出失败，请检查网络后重试。");
+  } finally {
+    $("logout").disabled = $("change-password").disabled = $("account-submit").disabled = false;
+  }
+};
 
 function renderPipeline(snap) {
   const stage = snap ? snap.current_stage : null;
@@ -593,13 +814,16 @@ function stopPolling() {
 }
 
 async function pollTimer() {
+  const current = taskId;
   try {
-    const snap = await call(`/tasks/${taskId}`);
+    const snap = await call(`/tasks/${current}`);
+    if (current !== taskId) return;
     render(snap);
     if (snap.phase === "running") timer = setTimeout(pollTimer, 1300);
   } catch (err) {
+    if (err.name === "AbortError" || current !== taskId) return;
     toast(err.message);
-    timer = setTimeout(pollTimer, 2600);
+    if (err.status !== 404) timer = setTimeout(pollTimer, 2600);
   }
 }
 
@@ -638,8 +862,9 @@ async function submitReview(event) {
     $("attention").innerHTML = "";
     startPolling();
   } catch (err) {
+    if (err.name === "AbortError") return;
     toast(err.message);
-    $("review-btn").disabled = false;
+    if ($("review-btn")) $("review-btn").disabled = false;
   } finally {
     submitting = false;
   }
@@ -658,13 +883,13 @@ async function submitConfirm(confirm) {
     $("attention").innerHTML = "";
     startPolling();
   } catch (err) {
-    toast(err.message);
+    if (err.name !== "AbortError") toast(err.message);
   } finally {
     submitting = false;
   }
 }
 
-$("start-form").addEventListener("submit", async (event) => {
+async function startTask(event) {
   event.preventDefault();
   const btn = $("start-btn");
   btn.disabled = true;
@@ -684,7 +909,8 @@ $("start-form").addEventListener("submit", async (event) => {
       })
     });
     taskId = data.task_id;
-    localStorage.setItem(STORAGE_KEY, taskId);
+    try { localStorage.setItem(session.taskKey, taskId); }
+    catch { /* 禁用浏览器存储时仍可采编。 */ }
     attentionKey = null;
     $("attention").innerHTML = "";
     renderPipeline(null);
@@ -693,26 +919,36 @@ $("start-form").addEventListener("submit", async (event) => {
     $("task-id").textContent = taskId;
     startPolling();
   } catch (err) {
-    toast(err.message);
+    if (err.name !== "AbortError") toast(err.message);
   } finally {
     btn.disabled = false;
   }
-});
+}
 
-(async function init() {
-  renderPipeline(null);
-  const stored = localStorage.getItem(STORAGE_KEY);
-  if (stored) {
-    try {
-      taskId = stored;
-      const snap = await call(`/tasks/${stored}`);
-      render(snap);
-      if (snap.phase === "running") startPolling();
-    } catch (_) {
-      localStorage.removeItem(STORAGE_KEY);
-      taskId = null;
-    }
+async function restoreTask() {
+  const key = session.taskKey;
+  let stored;
+  try { stored = localStorage.getItem(key); }
+  catch { return; }
+  if (!stored) return;
+  try {
+    const snap = await call("/tasks/" + encodeURIComponent(stored));
+    if (taskId) return;
+    taskId = stored;
+    render(snap);
+    if (snap.phase === "running") startPolling();
+  } catch (err) {
+    if (err.name === "AbortError") return;
+    if (err.status === 404) {
+      try {
+        if (localStorage.getItem(key) === stored) localStorage.removeItem(key);
+      } catch { /* 浏览器存储不可用。 */ }
+    } else toast("上次任务暂时无法恢复，请刷新重试。");
   }
+}
+
+async function loadMeta() {
+  $("env").innerHTML = '<span class="badge">加载配置中…</span>';
   try {
     const meta = await call("/meta");
     const badge = (label, ok) => `<span class="badge ${ok ? "ok" : "bad"}">${label}${ok ? "已配置" : "未配置"}</span>`;
@@ -723,11 +959,29 @@ $("start-form").addEventListener("submit", async (event) => {
       `<span class="badge">修改轮次上限 ${esc(meta.max_revision_rounds)}</span>`
     ].join("");
     if (!meta.llm_configured || !meta.search_configured) {
-      toast("后端尚未配置 LLM 或搜索 Key，发起任务会失败");
+      toast("后端尚未配置模型或搜索密钥，请配置后再开始采编。");
     }
   } catch (err) {
-    $("env").innerHTML = `<span class="badge bad">配置读取失败</span>`;
-    toast(err.message);
+    if (err.name === "AbortError") return;
+    $("env").innerHTML = '<button type="button" class="text-btn" id="retry-meta">配置加载失败，点击重试</button>';
+    $("retry-meta").onclick = loadMeta;
+  }
+}
+
+// 从浏览器的前进后退缓存返回时，重新核验会话。
+window.addEventListener("pageshow", event => {
+  if (event.persisted) window.location.reload();
+});
+
+(async function init() {
+  try {
+    const data = await request("/auth/restore", {
+      method: "POST", headers: { "X-Newsroom-Request": "restore" }
+    });
+    enterWorkspace(data);
+  } catch (err) {
+    showAccount("login");
+    if (err.status !== 401) accountMessage("暂时无法恢复会话，请重新登录。", true);
   }
 })();
 </script>
