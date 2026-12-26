@@ -30,6 +30,7 @@ from app.graph.state import NewsTaskState
 from app.schemas.article import ArticleRevision
 from app.schemas.base import StrictModel
 from app.schemas.domain import (
+    EditingReport,
     ErrorInfo,
     ExecutionLogEntry,
     FactCheckReport,
@@ -101,6 +102,21 @@ class HumanDecisionPayload(StrictModel):
                     "revision_requirements is required when requesting a revision"
                 )
         return self
+
+
+def _brief(text: str, limit: int = 100) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[:limit] + "…"
+
+
+def _editor_summary(report: EditingReport) -> str:
+    changes = (report.structure_changes, report.language_changes, report.content_changes)
+    parts = [_brief(value) for value in changes if "SRC_" not in value.upper()]
+    summary = "；".join(parts)
+    if len(summary) > 200:
+        # Keep all three actions within 200 characters, including separators and ellipses.
+        summary = "；".join(_brief(part, 65) for part in parts)
+    return summary or "完成稿件编辑"
 
 
 def _log(
@@ -272,13 +288,7 @@ def make_nodes(agents: WorkflowAgents, *, max_revision_rounds: int) -> dict[str,
             "article_version": output.version,
             "article_revision": ArticleRevision(
                 editor_name="editor",
-                change_summary="；".join(
-                    [
-                        output.editing_report.structure_changes,
-                        output.editing_report.language_changes,
-                        output.editing_report.content_changes,
-                    ]
-                ),
+                change_summary=_editor_summary(output.editing_report),
             ),
             "fact_check_report": None,
             "special_check_report": None,
