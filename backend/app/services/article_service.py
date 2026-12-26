@@ -1,12 +1,13 @@
 """Read article history and export exactly the approved delivery version."""
 
-import re
-from dataclasses import dataclass
+import asyncio
 from typing import Literal
 
 from app.core.errors import BusyError, ConflictError, NotFoundError
 from app.core.utils import generate_id
+from app.graph.state import NewsTaskState
 from app.schemas.article import ArticleVersion
+from app.schemas.domain import DeliveryPackage
 from app.schemas.enums import (
     ChiefDecision,
     FactCheckOverallResult,
@@ -14,17 +15,87 @@ from app.schemas.enums import (
     SpecialCheckResult,
     TaskStatus,
 )
+from app.services.article_export import ArticleExport, ExportFormat, render_export
 from app.services.task_service import TaskService
 
-ExportFormat = Literal["txt", "md"]
 
+def approved_package(
+    task_id: str, state: NewsTaskState, snapshot: ArticleVersion | None
+) -> DeliveryPackage:
+    """Bind exports from both runners to one saved, approved revision."""
+    package = state.delivery_package
+    fact = state.fact_check_report
+    special = state.special_check_report
+    if state.task_status not in {TaskStatus.PENDING_REVIEW, TaskStatus.DELIVERED}:
+        raise ConflictError("当前任务尚未完成审核，不能导出审核稿")
+    if (
+        package is None
+        or fact is None
+        or special is None
+        or state.edited_article is None
+        or not (
+            state.chief_decision == ChiefDecision.APPROVE
+            or state.human_decision == HumanDecision.APPROVE
+        )
+        or fact.overall_result == FactCheckOverallResult.FAILED
+        or special.result == SpecialCheckResult.BLOCKED
+    ):
+        raise ConflictError("交付材料或审核结果无效，不能导出审核稿")
+    if snapshot is None:
+        raise ConflictError("交付稿件的历史版本缺失，不能导出")
+    if (
+        not (task_id == state.task_id == snapshot.task_id == package.task_id == special.task_id)
+        or not (
+            package.article_id == state.article_id == snapshot.article_id
+            == fact.article_id == special.article_id
+        )
+        or not (
+            package.article_version == state.article_version == snapshot.version_number
+            == fact.article_version == special.article_version
+        )
+        or package.fact_check_report_id != fact.report_id
+        or package.special_check_report_id != special.report_id
+    ):
+        raise ConflictError("交付材料与稿件、报告版本不一致")
+    if (
+        snapshot.title != state.edited_article.title
+        or snapshot.content != state.edited_article.content
+        or (package.title is not None and package.title != snapshot.title)
+        or (package.content is not None and package.content != snapshot.content)
+    ):
+        raise ConflictError("交付稿件内容与已保存版本不一致")
 
-@dataclass(frozen=True)
-class ArticleExport:
-    content: bytes
-    filename: str
-    media_type: str
-    version: int
+    # Older packages only contain identifiers. Resolve in delivery order.
+    ids = set(package.source_ids)
+    if not ids or len(ids) != len(package.source_ids):
+        raise ConflictError("交付包来源列表为空或重复，不能导出")
+    sources = {}
+    for source in state.research_sources:
+        if source.source_id in ids:
+            if source.source_id in sources:
+                raise ConflictError("交付来源编号不唯一，不能导出")
+            sources[source.source_id] = source
+    if ids != sources.keys():
+        raise ConflictError("交付包绑定的来源缺失，不能导出")
+    if len({s.source_id for s in package.sources}) != len(package.sources):
+        raise ConflictError("交付材料中的来源编号重复，不能导出")
+    for saved in package.sources:
+        current = sources.get(saved.source_id)
+        if current and (
+            current.title != saved.title or current.locator != saved.locator
+            or (saved.publisher is not None and saved.publisher != current.publisher)
+            or (saved.published_at is not None and saved.published_at != current.published_at)
+        ):
+            raise ConflictError("交付材料与参考来源不一致，不能导出")
+
+    return package.model_copy(update={
+        "title": snapshot.title,
+        "content": snapshot.content,
+        "sources": [sources[key] for key in package.source_ids],
+        "fact_check_summary": package.fact_check_summary or fact.overall_result.value,
+        "special_check_summary": package.special_check_summary
+        or f"{special.result.value}（{special.summary}）",
+    })
 
 
 class ArticleService:
@@ -37,9 +108,9 @@ class ArticleService:
             raise NotFoundError("稿件尚未生成")
         return await self._tasks.get_article_version(task_id, state.article_version)
 
-    async def export(self, task_id: str, *, format: ExportFormat) -> ArticleExport:
-        if format not in {"txt", "md"}:
-            raise ValueError("不支持的导出格式")
+    async def export(
+        self, task_id: str, *, format: ExportFormat | Literal["delivery"]
+    ) -> ArticleExport:
         await self._tasks.get_task(task_id)
         token = generate_id("EXPORT")
         if not await self._tasks.try_acquire_lock(task_id, token):
@@ -47,92 +118,15 @@ class ArticleService:
         try:
             state = await self._tasks.get_task(task_id)
             package = state.delivery_package
-            fact = state.fact_check_report
-            special = state.special_check_report
-            if state.task_status not in {TaskStatus.PENDING_REVIEW, TaskStatus.DELIVERED}:
-                raise ConflictError("当前任务尚未完成审核，不能导出审核稿")
-            if (
-                package is None
-                or fact is None
-                or special is None
-                or state.edited_article is None
-                or not (
-                    state.chief_decision == ChiefDecision.APPROVE
-                    or state.human_decision == HumanDecision.APPROVE
-                )
-                or fact.overall_result == FactCheckOverallResult.FAILED
-                or special.result == SpecialCheckResult.BLOCKED
-            ):
-                raise ConflictError("交付材料或审核结果无效，不能导出审核稿")
-            if (
-                package.task_id != task_id
-                or special.task_id != task_id
-                or not (
-                    package.article_id == state.article_id
-                    == fact.article_id == special.article_id
-                )
-                or not (
-                    package.article_version == state.article_version
-                    == fact.article_version == special.article_version
-                )
-                or package.fact_check_report_id != fact.report_id
-                or package.special_check_report_id != special.report_id
-            ):
-                raise ConflictError("交付材料与稿件、报告版本不一致")
-            try:
-                snapshot = await self._tasks.get_article_version(
-                    task_id, package.article_version
-                )
-            except NotFoundError as exc:
-                raise ConflictError("交付稿件的历史版本缺失，不能导出") from exc
-            if (
-                snapshot.article_id != package.article_id
-                or snapshot.title != state.edited_article.title
-                or snapshot.content != state.edited_article.content
-            ):
-                raise ConflictError("交付稿件内容与已保存版本不一致")
-
-            # Resolve only the approved package's references, in its saved order.
-            if (
-                not package.source_ids
-                or len(set(package.source_ids)) != len(package.source_ids)
-            ):
-                raise ConflictError("交付包来源列表为空或重复，不能导出")
-            sources = {}
-            for source in state.research_sources:
-                if source.source_id in package.source_ids:
-                    if source.source_id in sources:
-                        raise ConflictError("交付来源编号不唯一，不能导出")
-                    sources[source.source_id] = source
-            if any(source_id not in sources for source_id in package.source_ids):
-                raise ConflictError("交付包绑定的来源缺失，不能导出")
-
-            references = []
-            for index, source_id in enumerate(package.source_ids, start=1):
-                source = sources[source_id]
-                lines = [
-                    f"{index}. [{source.source_id}] {source.title}",
-                    f"   URL: {source.url}",
-                ]
-                if source.publisher:
-                    lines.append(f"   发布机构: {source.publisher}")
-                if source.published_at:
-                    lines.append(f"   发布时间: {source.published_at.isoformat()}")
-                references.append("\n".join(lines))
-
-            # Append references without trimming or rewriting the saved title/body.
-            title = f"# {snapshot.title}" if format == "md" else snapshot.title
-            heading = "## 参考来源" if format == "md" else "参考来源"
-            text = (
-                f"{title}\n\n{snapshot.content}\n\n{heading}\n\n"
-                + "\n\n".join(references)
-            )
-            safe_id = re.sub(r"[^A-Za-z0-9_-]", "_", snapshot.article_id)[:64]
-            return ArticleExport(
-                content=text.encode("utf-8"),
-                filename=f"newsroom_{safe_id}_v{snapshot.version_number}.{format}",
-                media_type="text/markdown" if format == "md" else "text/plain",
-                version=snapshot.version_number,
-            )
+            snapshot = None
+            if package is not None:
+                try:
+                    snapshot = await self._tasks.get_article_version(
+                        task_id, package.article_version
+                    )
+                except NotFoundError as exc:
+                    raise ConflictError("交付稿件的历史版本缺失，不能导出") from exc
+            approved = approved_package(task_id, state, snapshot)
+            return await asyncio.to_thread(render_export, approved, format)
         finally:
             await self._tasks.release_lock(task_id, token)

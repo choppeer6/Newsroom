@@ -1,12 +1,13 @@
 from typing import Any
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request, Response
 
 from app.api.auth import current_user
-from app.services.auth_service import Identity
 from app.api.deps import get_demo_service
-from app.api.response import ok
+from app.api.response import article_attachment, ok
 from app.schemas.demo import DemoConfirmRequest, DemoReviewRequest, DemoStartRequest
+from app.services.article_export import ExportFormat
+from app.services.auth_service import Identity
 from app.services.demo_service import DemoService
 
 router = APIRouter(prefix="/demo", tags=["demo"])
@@ -43,6 +44,15 @@ async def get_demo_task(
     service: DemoService = Depends(get_demo_service),
 ) -> Any:
     return ok(request, service.snapshot(task_id))
+
+
+@router.get("/tasks/{task_id}/article/export", response_class=Response)
+async def export_demo_article(
+    task_id: str,
+    format: ExportFormat = Query(default="txt"),
+    service: DemoService = Depends(get_demo_service),
+) -> Response:
+    return article_attachment(await service.export(task_id, format=format))
 
 
 @router.post("/tasks/{task_id}/review")

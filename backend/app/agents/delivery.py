@@ -29,7 +29,7 @@ class DeliveryPreparationAgent(
             fact_check_report_id=payload.fact_check_report.report_id,
             special_check_report_id=payload.special_check_report.report_id,
             source_ids=[source.source_id for source in payload.sources],
-            sources=list(payload.sources),
+            sources=[source.model_copy(deep=True) for source in payload.sources],
             title=payload.article.title,
             content=payload.article.content,
             fact_check_summary=self._fact_check_summary(payload),

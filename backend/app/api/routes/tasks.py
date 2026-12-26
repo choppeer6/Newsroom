@@ -2,8 +2,8 @@ from fastapi import APIRouter, Depends, Query, Request, Response
 
 from app.api.auth import current_user
 from app.services.auth_service import Identity
-from app.api.deps import get_execution_service, get_task_service
-from app.api.response import ok
+from app.api.deps import get_article_service, get_execution_service, get_task_service
+from app.api.response import article_attachment, ok
 from app.schemas.api import (
     ApiResponse,
     DeliveryConfirmRequest,
@@ -16,6 +16,9 @@ from app.schemas.api import (
 )
 from app.schemas.domain import DeliveryPackage, ExecutionLogEntry, FactCheckReport, SpecialCheckReport
 from app.schemas.enums import TaskStatus
+# Preserve the original import path for callers of the Markdown renderer.
+from app.services.article_export import render_delivery_markdown as render_delivery_markdown
+from app.services.article_service import ArticleService
 from app.services.execution_service import ExecutionService
 from app.services.task_service import TaskService
 
@@ -159,56 +162,10 @@ async def get_delivery(
 @router.get("/{task_id}/delivery/export", response_class=Response)
 async def export_delivery(
     task_id: str,
-    service: ExecutionService = Depends(get_execution_service),
+    service: ArticleService = Depends(get_article_service),
 ) -> Response:
-    """导出待发布稿件的 Markdown 材料；导出不等于对外发布。"""
-
-    package = await service.get_delivery(task_id)
-    filename = package.export_filename or (
-        f"{package.article_id}-v{package.article_version}.md"
-    )
-    return Response(
-        content=render_delivery_markdown(package),
-        media_type="text/markdown; charset=utf-8",
-        headers={
-            "Content-Disposition": f'attachment; filename="{filename}"',
-            "X-Export-Not-Published": "true",
-        },
-    )
-
-
-def render_delivery_markdown(package: DeliveryPackage) -> str:
-    lines = [
-        f"# {package.title or '（未提供标题）'}",
-        "",
-        f"> 任务 {package.task_id} · 稿件 {package.article_id} 第 "
-        f"{package.article_version} 版 · 材料包 {package.package_id}",
-        "",
-        package.content or "（未提供正文）",
-        "",
-        "## 来源清单",
-    ]
-    if package.sources:
-        for index, source in enumerate(package.sources, start=1):
-            locator = getattr(source, "locator", None) or source.url or ""
-            lines.append(
-                f"{index}. [{source.source_id}] {source.title}"
-                + (f" — {locator}" if locator else "")
-            )
-    else:
-        lines.append("（无关联来源）")
-    lines.extend(
-        [
-            "",
-            "## 核查与检查结论",
-            f"- 事实核查：{package.fact_check_summary or '（未提供）'}",
-            f"- 专项检查：{package.special_check_summary or '（未提供）'}",
-            "",
-            "> 本文件为待发布材料，由用户复核后自行提交外部渠道；系统不执行对外发布。",
-            "",
-        ]
-    )
-    return "\n".join(lines)
+    """导出带核查摘要的 Markdown 材料，沿用稿件导出的审核与版本校验。"""
+    return article_attachment(await service.export(task_id, format="delivery"))
 
 
 @router.post("/{task_id}/delivery/confirm", response_model=ApiResponse[TaskDetail])
