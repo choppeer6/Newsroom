@@ -25,13 +25,18 @@ class Settings(BaseSettings):
     llm_model: str = "gpt-4o"
     search_provider: str = "tavily"
     search_api_key: SecretStr | None = None
+    # Optional outbound proxy for LLM/search requests. Empty falls back to the
+    # standard proxy environment variables and the system proxy.
+    outbound_proxy: SecretStr | None = None
 
     max_revision_rounds: int = Field(default=2, ge=0)
     max_interface_retries: int = Field(default=2, ge=0)
     max_concurrent_tasks: int = Field(default=10, ge=1)
     execution_lock_ttl_seconds: int = Field(default=900, ge=30)
 
-    @field_validator("jwt_secret", "llm_api_key", "search_api_key", mode="before")
+    @field_validator(
+        "jwt_secret", "llm_api_key", "search_api_key", "outbound_proxy", mode="before"
+    )
     @classmethod
     def _blank_secret_to_none(cls, value: object) -> object:
         if isinstance(value, str) and not value.strip():

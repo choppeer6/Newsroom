@@ -10,6 +10,7 @@ from typing import Any, Protocol
 import httpx
 
 from app.core.config import Settings, get_settings
+from app.core.proxy import create_async_client
 from app.core.retries import LLM_INTERFACE, consume_retry
 
 logger = logging.getLogger(__name__)
@@ -136,16 +137,19 @@ class OpenAICompatibleClient:
         }
 
         last_error: LLMError | None = None
-        # trust_env=False keeps a malformed local HTTP_PROXY from breaking API calls.
-        async with httpx.AsyncClient(
+        endpoint = self._endpoint()
+        # Proxy is resolved explicitly (OUTBOUND_PROXY / system proxy) while
+        # trust_env stays off, so a malformed local HTTP_PROXY cannot break calls.
+        async with create_async_client(
+            self._settings,
+            endpoint,
             timeout=self._timeout,
             transport=self._transport,
-            trust_env=False,
         ) as client:
             for attempt in range(_MAX_ATTEMPTS):
                 try:
                     response = await client.post(
-                        self._endpoint(), json=payload, headers=headers
+                        endpoint, json=payload, headers=headers
                     )
                 except httpx.HTTPError as exc:
                     last_error = LLMError(

@@ -84,8 +84,16 @@ class ReporterAgent(BaseAgent[ReporterInput, ReporterOutput]):
                 "记者节点只能处理 target=reporter 的补采要求",
             )
         try:
-            sources = await self._collect_sources(payload)
+            sources, issues = await self._collect_sources(payload)
             if not sources:
+                if issues:
+                    return failure(
+                        ReporterOutput,
+                        "SEARCH_FAILED",
+                        "；".join(issues)[:500],
+                        retryable=True,
+                        details={"issues": issues},
+                    )
                 return failure(
                     ReporterOutput,
                     "SEARCH_EMPTY",
@@ -117,7 +125,7 @@ class ReporterAgent(BaseAgent[ReporterInput, ReporterOutput]):
 
     async def _collect_sources(
         self, payload: ReporterInput
-    ) -> list[ResearchSource]:
+    ) -> tuple[list[ResearchSource], list[str]]:
         spec = load_prompt("reporter", "search_queries")
         existing_brief = [
             {
@@ -147,6 +155,7 @@ class ReporterAgent(BaseAgent[ReporterInput, ReporterOutput]):
                 *(self._retrieval.retrieve(query, max_results=SEARCH_RESULTS_PER_QUERY)
                   for query in queries.queries)
             )
+            issues = dedupe_strings([issue for batch in batches for issue in batch.issues])
             items = [item for batch in batches for item in batch.items]
             web_hits = [
                 SearchHit(title=item.title, url=item.locator, summary=item.snippet,
@@ -158,16 +167,17 @@ class ReporterAgent(BaseAgent[ReporterInput, ReporterOutput]):
                 payload.existing_sources, web_hits, prefix="SRC",
                 limit=len(payload.existing_sources) + MAX_SOURCES // 2,
             )
-            return merge_internal_sources(
+            merged = merge_internal_sources(
                 sources, internal_items, prefix="DOC",
                 limit=len(payload.existing_sources) + MAX_SOURCES,
             )
+            return merged, issues
 
         hits = await self._search_all(queries.queries)
         return merge_sources(
             payload.existing_sources, hits, prefix="SRC",
             limit=len(payload.existing_sources) + MAX_SOURCES,
-        )
+        ), []
 
     async def _search_all(self, queries: list[str]) -> list[SearchHit]:
         semaphore = asyncio.Semaphore(SEARCH_CONCURRENCY)
