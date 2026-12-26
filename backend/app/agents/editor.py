@@ -18,18 +18,22 @@ from app.schemas.enums import AgentName, RevisionTarget
 logger = logging.getLogger(__name__)
 
 
+def _bounded_issues(issues: list[str]) -> list[str]:
+    return dedupe_strings([" ".join(issue.split())[:80] for issue in issues])[:10]
+
+
 class EditorPayload(StrictModel):
     title: str = Field(min_length=1)
     content: str = Field(min_length=1)
-    structure_changes: str = Field(min_length=1)
-    language_changes: str = Field(min_length=1)
-    content_changes: str = Field(min_length=1)
-    source_issues: list[str] = Field(default_factory=list)
+    structure_changes: str = Field(min_length=1, max_length=120)
+    language_changes: str = Field(min_length=1, max_length=120)
+    content_changes: str = Field(min_length=1, max_length=120)
+    source_issues: list[str] = Field(default_factory=list, max_length=10)
 
     @field_validator("source_issues")
     @classmethod
     def _clean_issues(cls, value: list[str]) -> list[str]:
-        return dedupe_strings(value)
+        return _bounded_issues(value)
 
     @field_validator(
         "title",
@@ -67,11 +71,11 @@ def _needs_research(payload: EditorInput, issues: list[str]) -> EditorOutput:
     return EditorOutput(
         edited_article=payload.draft.model_copy(deep=True),
         editing_report=EditingReport(
-            structure_changes="资料不足，保留原稿结构，待补采后编辑",
-            language_changes="资料不足，保留原稿表达，避免改动未经支持的事实",
-            content_changes="资料不足：" + "；".join(issues),
+            structure_changes="保留原稿结构",
+            language_changes="沿用原稿表述",
+            content_changes="资料不足，暂未增删正文",
         ),
-        source_issues=issues,
+        source_issues=_bounded_issues(issues),
         version=payload.current_version + 1,
     )
 
@@ -120,9 +124,7 @@ class EditorAgent(BaseAgent[EditorInput, EditorOutput]):
             )
 
             article = ArticleContent(title=result.title, content=result.content)
-            issues = dedupe_strings(
-                result.source_issues + _source_issues(payload, article)
-            )
+            issues = result.source_issues + _source_issues(payload, article)
             if issues:
                 return _needs_research(payload, issues)
             version = payload.current_version + 1

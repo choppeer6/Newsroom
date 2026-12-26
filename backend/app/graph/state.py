@@ -3,7 +3,7 @@ from datetime import datetime
 from pydantic import Field, model_validator
 
 from app.core.utils import utc_now
-from app.schemas.article import ArticleRevision
+from app.schemas.article import ArticleRevisionSnapshot
 from app.schemas.base import StrictModel
 from app.schemas.domain import (
     ArticleContent,
@@ -50,7 +50,7 @@ class NewsTaskState(StrictModel):
     editor_source_issues: list[str] = Field(default_factory=list)
     article_id: str | None = None
     article_version: int | None = Field(default=None, ge=1)
-    article_revision: ArticleRevision | None = None
+    article_revision: ArticleRevisionSnapshot | None = None
 
     fact_check_report: FactCheckReport | None = None
     special_check_report: SpecialCheckReport | None = None

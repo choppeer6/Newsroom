@@ -1,13 +1,18 @@
 import asyncio
+import json
 import time
 
+import httpx
 import pytest
 from tests.auth_client import TestClient
 
+from app.core.config import Settings
 from app.graph.nodes import create_default_agents
 from app.graph.workflow import NewsroomWorkflow
 from app.main import create_app
 from app.services.task_store import InMemoryTaskStore
+from app.tools.retrieval import RetrievalBatch
+from app.tools.search import TavilySearchTool
 from tests.fakes import FakeLLM, FakeSearch, make_hit
 
 API = "/api/news/tasks"
@@ -338,3 +343,70 @@ def test_report_endpoints_work_with_in_memory_task_store():
         )
         assert filtered.status_code == 200
         assert filtered.json()["data"] == []
+
+
+class EmptyInternalRetrieval:
+    async def retrieve(self, query: str, max_results: int = 5) -> RetrievalBatch:
+        return RetrievalBatch()
+
+
+@pytest.mark.parametrize(
+    ("search_status", "has_sources", "use_shared_retrieval"),
+    [
+        (401, False, True),
+        (432, False, True),
+        (432, True, True),
+        (432, True, False),
+        (200, False, True),
+        (200, True, True),
+    ],
+    ids=["invalid-key", "quota", "partial", "partial-web-only", "empty", "success"],
+)
+def test_reporter_search_diagnostics_reach_task_and_events(
+    search_status, has_sources, use_shared_retrieval, db_settings, tmp_path, monkeypatch,
+):
+    monkeypatch.chdir(tmp_path)
+    query = QUERIES["queries"][0]
+    queries = [query, "高校官网补充案例"] if has_sources else [query]
+    search_requests = []
+
+    def search_response(request: httpx.Request) -> httpx.Response:
+        requested_query = json.loads(request.content)["query"]
+        search_requests.append(requested_query)
+        if requested_query == query and search_status != 200:
+            return httpx.Response(search_status)
+        results = [{"title": "高校官网", "url": "https://example.com/case", "content": "案例"}]
+        return httpx.Response(200, json={"results": results if has_sources else []})
+
+    search = TavilySearchTool(
+        Settings(_env_file=None, search_api_key="test-key"),
+        transport=httpx.MockTransport(search_response),
+    )
+    llm = FakeLLM([PLAN, {"queries": queries}, *HAPPY_RESPONSES[2:]])
+    workflow = NewsroomWorkflow(agents=create_default_agents(
+        llm=llm,
+        search=search,
+        internal=EmptyInternalRetrieval() if use_shared_retrieval else None,
+    ))
+
+    with TestClient(create_app(settings=db_settings, workflow=workflow)) as client:
+        task_id = create_task(client)
+        assert client.post(f"{API}/{task_id}/execute").status_code == 202
+        status = "PENDING_REVIEW" if has_sources else "FAILED"
+        detail = wait_for_status(client, task_id, status)
+        events = client.get(f"{API}/{task_id}/events").json()["data"]
+        event = next(entry for entry in events if entry["agent_name"] == "reporter")
+        issue = f"网络检索失败：搜索服务返回 HTTP {search_status}"
+        assert search_requests.count(query) == 1
+        if has_sources:
+            assert event["status"] == "COMPLETED"
+            expected = "来源 1 条" if search_status == 200 else f"来源 1 条；{issue}"
+            assert event["output_summary"] == expected
+        elif search_status == 200:
+            assert detail["error"]["code"] == "SEARCH_EMPTY"
+        else:
+            assert detail["error"]["code"] == "SEARCH_FAILED"
+            assert detail["error"]["message"] == event["error_message"] == issue
+            assert detail["error"]["retryable"] is False
+        if not has_sources:
+            assert len(llm.calls) == 2

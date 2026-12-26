@@ -28,6 +28,7 @@ async def get_article(
     return ok(request, await service.get_current(task_id))
 
 
+@router.get("/{task_id}/versions", response_model=ApiResponse[ArticleVersionList])
 @router.get("/{task_id}/article/versions", response_model=ApiResponse[ArticleVersionList])
 async def list_versions(
     task_id: str,

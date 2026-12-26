@@ -74,6 +74,7 @@ class ReporterOutput(AgentOutput):
     sources: list[ResearchSource] = Field(default_factory=list)
     research_summary: str | None = None
     unverified_claims: list[str] = Field(default_factory=list)
+    retrieval_issues: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _payload_when_completed(self) -> "ReporterOutput":

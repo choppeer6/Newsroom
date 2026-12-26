@@ -11,10 +11,16 @@ from app.schemas.base import StrictModel
 EditorName = Literal["reporter", "editor", "human", "unknown"]
 
 
-class ArticleRevision(StrictModel):
+class ArticleRevisionSnapshot(StrictModel):
+    """Persisted task state may contain long summaries from older versions."""
+
     editor_name: EditorName
     change_summary: str = Field(min_length=1)
     created_at: datetime = Field(default_factory=utc_now)
+
+
+class ArticleRevision(ArticleRevisionSnapshot):
+    change_summary: str = Field(min_length=1, max_length=400)
 
 
 class ArticleVersionSummary(StrictModel):
@@ -41,7 +47,7 @@ class ManualEditRequest(StrictModel):
     base_version: int = Field(ge=1, strict=True)
     title: str = Field(min_length=1, max_length=500)
     content: str = Field(min_length=1, max_length=100_000)
-    change_summary: str = Field(min_length=1, max_length=2000)
+    change_summary: str = Field(min_length=1, max_length=400)
 
     @field_validator("title", "content", "change_summary")
     @classmethod

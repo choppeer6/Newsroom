@@ -14,7 +14,7 @@ from app.prompts.loader import load_prompt
 from app.schemas.base import StrictModel
 from app.schemas.domain import ArticleContent, ResearchSource
 from app.schemas.enums import AgentName, RevisionTarget
-from app.tools.retrieval import RetrievalTool
+from app.tools.retrieval import RetrievalBatch, RetrievalTool, WebRetrievalTool
 from app.tools.search import SearchHit, SearchTool, TavilySearchTool
 
 logger = logging.getLogger(__name__)
@@ -69,8 +69,8 @@ class ReporterAgent(BaseAgent[ReporterInput, ReporterOutput]):
         retrieval: RetrievalTool | None = None,
     ) -> None:
         self._llm = llm or OpenAICompatibleClient()
-        self._search = search or TavilySearchTool()
-        self._retrieval = retrieval
+        self._retrieval = retrieval or WebRetrievalTool(search or TavilySearchTool())
+        self._web_source_limit = MAX_SOURCES if retrieval is None else MAX_SOURCES // 2
 
     async def run(self, payload: ReporterInput) -> ReporterOutput:
         logger.info("reporter start task_id=%s", payload.task_id)
@@ -83,15 +83,16 @@ class ReporterAgent(BaseAgent[ReporterInput, ReporterOutput]):
                 "INVALID_REVISION_TARGET",
                 "记者节点只能处理 target=reporter 的补采要求",
             )
+        issues: list[str] = []
         try:
-            sources, issues = await self._collect_sources(payload)
+            sources, issues, retryable = await self._collect_sources(payload)
             if not sources:
                 if issues:
                     return failure(
                         ReporterOutput,
                         "SEARCH_FAILED",
-                        "；".join(issues)[:500],
-                        retryable=True,
+                        "；".join(issues),
+                        retryable=retryable,
                         details={"issues": issues},
                     )
                 return failure(
@@ -107,6 +108,7 @@ class ReporterAgent(BaseAgent[ReporterInput, ReporterOutput]):
                 sources=sources,
                 research_summary=draft.research_summary,
                 unverified_claims=dedupe_strings(draft.unverified_claims),
+                retrieval_issues=issues,
             )
             logger.info(
                 "reporter completed task_id=%s sources=%d",
@@ -116,6 +118,7 @@ class ReporterAgent(BaseAgent[ReporterInput, ReporterOutput]):
             return output
         except Exception as exc:
             output = failure_for(ReporterOutput, exc)
+            output.retrieval_issues = issues
             logger.warning(
                 "reporter failed task_id=%s code=%s",
                 payload.task_id,
@@ -125,7 +128,7 @@ class ReporterAgent(BaseAgent[ReporterInput, ReporterOutput]):
 
     async def _collect_sources(
         self, payload: ReporterInput
-    ) -> tuple[list[ResearchSource], list[str]]:
+    ) -> tuple[list[ResearchSource], list[str], bool]:
         spec = load_prompt("reporter", "search_queries")
         existing_brief = [
             {
@@ -150,46 +153,41 @@ class ReporterAgent(BaseAgent[ReporterInput, ReporterOutput]):
             validate=lambda data: QueryPayload.model_validate(data),
         )
 
-        if self._retrieval is not None:
-            batches = await asyncio.gather(
-                *(self._retrieval.retrieve(query, max_results=SEARCH_RESULTS_PER_QUERY)
-                  for query in queries.queries)
+        batches = await self._retrieve_all(queries.queries)
+        issues = dedupe_strings([issue for batch in batches for issue in batch.issues])
+        retryable = any(batch.issues and batch.retryable for batch in batches)
+        items = [item for batch in batches for item in batch.items]
+        web_hits = [
+            SearchHit(
+                title=item.title,
+                url=item.locator,
+                summary=item.snippet,
+                published_at=item.published_at,
             )
-            issues = dedupe_strings([issue for batch in batches for issue in batch.issues])
-            items = [item for batch in batches for item in batch.items]
-            web_hits = [
-                SearchHit(title=item.title, url=item.locator, summary=item.snippet,
-                          published_at=item.published_at)
-                for item in items if item.kind == "web"
-            ]
-            internal_items = [item for item in items if item.kind == "internal"]
-            sources = merge_sources(
-                payload.existing_sources, web_hits, prefix="SRC",
-                limit=len(payload.existing_sources) + MAX_SOURCES // 2,
-            )
-            merged = merge_internal_sources(
-                sources, internal_items, prefix="DOC",
-                limit=len(payload.existing_sources) + MAX_SOURCES,
-            )
-            return merged, issues
-
-        hits = await self._search_all(queries.queries)
-        return merge_sources(
-            payload.existing_sources, hits, prefix="SRC",
+            for item in items
+            if item.kind == "web"
+        ]
+        internal_items = [item for item in items if item.kind == "internal"]
+        sources = merge_sources(
+            payload.existing_sources, web_hits, prefix="SRC",
+            limit=len(payload.existing_sources) + self._web_source_limit,
+        )
+        merged = merge_internal_sources(
+            sources, internal_items, prefix="DOC",
             limit=len(payload.existing_sources) + MAX_SOURCES,
-        ), []
+        )
+        return merged, issues, retryable
 
-    async def _search_all(self, queries: list[str]) -> list[SearchHit]:
+    async def _retrieve_all(self, queries: list[str]) -> list[RetrievalBatch]:
         semaphore = asyncio.Semaphore(SEARCH_CONCURRENCY)
 
-        async def search_one(query: str):
+        async def retrieve_one(query: str) -> RetrievalBatch:
             async with semaphore:
-                return await self._search.search(
+                return await self._retrieval.retrieve(
                     query, max_results=SEARCH_RESULTS_PER_QUERY
                 )
 
-        batches = await asyncio.gather(*(search_one(item) for item in queries))
-        return [hit for batch in batches for hit in batch]
+        return await asyncio.gather(*(retrieve_one(query) for query in queries))
 
     async def _write_draft(
         self, payload: ReporterInput, sources: list[ResearchSource]
