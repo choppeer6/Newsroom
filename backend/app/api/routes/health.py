@@ -17,5 +17,7 @@ async def health(request: Request) -> ApiResponse[HealthData]:
             environment=settings.environment,
             llm_configured=settings.llm_api_key is not None,
             search_configured=settings.search_api_key is not None,
+            llm_model=settings.llm_model,
+            max_revision_rounds=settings.max_revision_rounds,
         ),
     )

@@ -7,6 +7,7 @@ from app.graph.state import NewsTaskState
 from app.schemas.base import StrictModel
 from app.schemas.domain import (
     DeliveryPackage,
+    EditorialPlan,
     ErrorInfo,
     FactCheckReport,
     SpecialCheckReport,
@@ -45,6 +46,8 @@ class HealthData(StrictModel):
     environment: str
     llm_configured: bool
     search_configured: bool
+    llm_model: str
+    max_revision_rounds: int
 
 
 class TaskCreateRequest(StrictModel):
@@ -120,6 +123,7 @@ class TaskSummary(StrictModel):
 class TaskDetail(TaskSummary):
     description: str
     requirements: TaskRequirements
+    editorial_plan: EditorialPlan | None = None
     paused: bool
     revision_round: int
     interface_retry_counts: dict[str, int] = Field(default_factory=dict)
@@ -144,6 +148,7 @@ class TaskDetail(TaskSummary):
             updated_at=state.updated_at,
             description=state.description,
             requirements=state.requirements,
+            editorial_plan=state.editorial_plan,
             paused=state.paused,
             revision_round=state.revision_round,
             interface_retry_counts=dict(state.interface_retry_counts),
