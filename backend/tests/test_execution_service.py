@@ -116,6 +116,16 @@ async def wait_for_status(tasks: TaskService, task_id: str, *statuses, timeout=5
     raise AssertionError(f"task {task_id} did not reach {statuses}")
 
 
+async def wait_for_review_ready(
+    service: ExecutionService, tasks: TaskService, task_id: str
+):
+    # The status can be visible before the workflow and lock cleanup finish.
+    await service.wait_for_job(task_id)
+    state = await tasks.get_task(task_id)
+    assert state.task_status == TaskStatus.PENDING_REVIEW
+    return state
+
+
 async def wait_until_paused(service: ExecutionService, tasks: TaskService, task_id: str):
     loop = asyncio.get_running_loop()
     deadline = loop.time() + 5.0
@@ -135,15 +145,9 @@ def test_execute_returns_running_then_reaches_pending_review():
         started = await service.execute(created.task_id)
         assert started.task_status == TaskStatus.RUNNING
 
-        finished = await wait_for_status(
-            tasks, created.task_id, TaskStatus.PENDING_REVIEW
-        )
+        finished = await wait_for_review_ready(service, tasks, created.task_id)
         assert finished.current_stage == WorkflowStage.PENDING_REVIEW
         assert finished.delivery_package is not None
-        for _ in range(500):
-            if not service.is_running(created.task_id):
-                break
-            await asyncio.sleep(0.01)
         assert not service.is_running(created.task_id)
 
         events = await service.list_events(created.task_id)
@@ -162,9 +166,40 @@ def test_execute_rejects_second_start_after_completion():
     async def scenario():
         created = await create_task(tasks)
         await service.execute(created.task_id)
-        await wait_for_status(tasks, created.task_id, TaskStatus.PENDING_REVIEW)
+        await wait_for_review_ready(service, tasks, created.task_id)
         with pytest.raises(ConflictError, match="不允许执行"):
             await service.execute(created.task_id)
+
+    asyncio.run(scenario())
+
+
+def test_job_stays_running_until_lock_is_released(monkeypatch):
+    service, tasks, _ = build_service()
+
+    async def scenario():
+        releasing = asyncio.Event()
+        allow_release = asyncio.Event()
+        release_lock = tasks.release_lock
+
+        async def delayed_release(task_id, token):
+            releasing.set()
+            await allow_release.wait()
+            await release_lock(task_id, token)
+
+        monkeypatch.setattr(tasks, "release_lock", delayed_release)
+        created = await create_task(tasks)
+        await service.execute(created.task_id)
+        await asyncio.wait_for(releasing.wait(), timeout=5)
+        try:
+            assert service.is_running(created.task_id)
+            with pytest.raises(BusyError):
+                await service.execute(created.task_id)
+        finally:
+            allow_release.set()
+
+        await wait_for_review_ready(service, tasks, created.task_id)
+        assert await tasks.try_acquire_lock(created.task_id, "after-job")
+        await release_lock(created.task_id, "after-job")
 
     asyncio.run(scenario())
 
@@ -540,7 +575,7 @@ def test_manual_edit_rebuilds_checkpoint_after_restart():
     async def scenario():
         created = await create_task(tasks)
         await service.execute(created.task_id)
-        await wait_for_status(tasks, created.task_id, TaskStatus.PENDING_REVIEW)
+        await wait_for_review_ready(service, tasks, created.task_id)
 
         # A fresh workflow has an empty MemorySaver, like a restarted process.
         restarted = ExecutionService(
@@ -560,9 +595,7 @@ def test_manual_edit_rebuilds_checkpoint_after_restart():
             ),
             version=3,
         )
-        return await wait_for_status(
-            tasks, created.task_id, TaskStatus.PENDING_REVIEW
-        )
+        return await wait_for_review_ready(restarted, tasks, created.task_id)
 
     finished = asyncio.run(scenario())
 

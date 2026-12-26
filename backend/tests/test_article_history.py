@@ -14,14 +14,13 @@ from app.graph.workflow import NewsroomWorkflow
 from app.models.article_version import ArticleVersionRecord
 from app.models.task import TaskRecord
 from app.schemas.domain import ArticleContent
-from app.schemas.enums import TaskStatus
 from app.services.execution_service import ExecutionService
 from app.services.task_service import TaskService
 from app.services.task_store import InMemoryTaskStore
 from tests.fakes import FakeLLM, FakeSearch, make_hit
 from tests.test_execution_service import (
     APPROVE, DRAFT, EDIT, EXTRACT, HAPPY_RESPONSES, REQUEST_EDIT, VERIFY,
-    SlowLLM, create_task, wait_for_status,
+    SlowLLM, create_task, wait_for_review_ready,
 )
 from tests.test_workflow import REQUEST_RESEARCH, QUERIES
 
@@ -50,15 +49,6 @@ def make_execution(store, responses, *, slow=False):
     return tasks, ExecutionService(tasks, workflow=workflow), llm
 
 
-async def finish(service, tasks, task_id):
-    state = await wait_for_status(tasks, task_id, TaskStatus.PENDING_REVIEW)
-    for _ in range(500):
-        if not service.is_running(task_id):
-            return state
-        await asyncio.sleep(0.01)
-    raise AssertionError("background job did not release its lock")
-
-
 @pytest.mark.parametrize("revision", ["none", "edit", "research"])
 def test_automatic_versions_preserve_every_draft(open_store, revision):
     async def scenario():
@@ -77,7 +67,7 @@ def test_automatic_versions_preserve_every_draft(open_store, revision):
             tasks, service, _ = make_execution(store, responses)
             task = await create_task(tasks)
             await service.execute(task.task_id)
-            state = await finish(service, tasks, task.task_id)
+            state = await wait_for_review_ready(service, tasks, task.task_id)
             versions = await tasks.list_article_versions(task.task_id)
             assert [v.version_number for v in versions] == list(range(1, len(versions) + 1))
             assert [v.editor_name for v in versions] == expected_actors
@@ -98,7 +88,7 @@ def test_manual_edit_preserves_old_text_and_saves_metadata(open_store):
             tasks, service, llm = make_execution(store, [*HAPPY_RESPONSES, EXTRACT, VERIFY, APPROVE])
             task = await create_task(tasks)
             await service.execute(task.task_id)
-            await finish(service, tasks, task.task_id)
+            await wait_for_review_ready(service, tasks, task.task_id)
             before = await tasks.list_article_versions(task.task_id)
             started = await service.submit_manual_edit(
                 task.task_id, base_version=2,
@@ -110,7 +100,7 @@ def test_manual_edit_preserves_old_text_and_saves_metadata(open_store):
             assert started.special_check_report is None
             assert started.delivery_package is None
             assert started.chief_decision is None
-            final = await finish(service, tasks, task.task_id)
+            final = await wait_for_review_ready(service, tasks, task.task_id)
             versions = await tasks.list_article_versions(task.task_id)
             assert versions[:2] == before
             assert versions[2].editor_name == "human"
@@ -130,7 +120,7 @@ def test_overwrite_and_regression_roll_back_task_and_history(open_store):
             tasks, service, _ = make_execution(store, HAPPY_RESPONSES)
             task = await create_task(tasks)
             await service.execute(task.task_id)
-            await finish(service, tasks, task.task_id)
+            await wait_for_review_ready(service, tasks, task.task_id)
             before = await tasks.get_task(task.task_id)
             history = await tasks.list_article_versions(task.task_id)
             changed = before.model_copy(deep=True)
@@ -157,7 +147,7 @@ def test_concurrent_edit_and_stale_retry_create_only_one_version(open_store):
             )
             task = await create_task(tasks)
             await service.execute(task.task_id)
-            await finish(service, tasks, task.task_id)
+            await wait_for_review_ready(service, tasks, task.task_id)
 
             async def edit(title):
                 return await service.submit_manual_edit(
@@ -167,7 +157,7 @@ def test_concurrent_edit_and_stale_retry_create_only_one_version(open_store):
             results = await asyncio.gather(edit("甲"), edit("乙"), return_exceptions=True)
             assert sum(isinstance(r, NewsTaskState) for r in results) == 1
             assert sum(isinstance(r, ConflictError) for r in results) == 1
-            await finish(service, tasks, task.task_id)
+            await wait_for_review_ready(service, tasks, task.task_id)
             with pytest.raises(ConflictError, match="版本已更新"):
                 await edit("过期页面")
             assert len(await tasks.list_article_versions(task.task_id)) == 3
@@ -182,7 +172,7 @@ def test_failed_manual_save_releases_lock_without_starting_recheck(open_store, m
             tasks, service, llm = make_execution(store, HAPPY_RESPONSES)
             task = await create_task(tasks)
             await service.execute(task.task_id)
-            before = await finish(service, tasks, task.task_id)
+            before = await wait_for_review_ready(service, tasks, task.task_id)
             async def broken_update(state):
                 raise RuntimeError("模拟数据库写入失败")
             async def broken_event_sync(session, state):
@@ -216,7 +206,7 @@ def test_sql_history_survives_restart_and_database_rejects_duplicate(tmp_path):
             tasks, service, _ = make_execution(SqlTaskStore(factory), HAPPY_RESPONSES)
             task = await create_task(tasks)
             await service.execute(task.task_id)
-            await finish(service, tasks, task.task_id)
+            await wait_for_review_ready(service, tasks, task.task_id)
             history = await tasks.list_article_versions(task.task_id)
             async with factory() as session:
                 with pytest.raises(IntegrityError):

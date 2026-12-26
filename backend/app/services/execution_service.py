@@ -61,9 +61,20 @@ class ExecutionService:
         job = self._jobs.get(task_id)
         return job is not None and job.handle is not None and not job.handle.done()
 
+    async def wait_for_job(self, task_id: str, *, timeout: float = 5.0) -> None:
+        """Wait for the current local job, including release of its execution lock."""
+        job = self._jobs.get(task_id)
+        if job is None or job.handle is None:
+            return
+        try:
+            await asyncio.wait_for(asyncio.shield(job.handle), timeout=timeout)
+        except TimeoutError:
+            raise BusyError("任务正在执行，请稍后重试") from None
+
     async def execute(self, task_id: str) -> NewsTaskState:
         state = await self._tasks.get_task(task_id)
-        await self._ensure_idle(task_id)
+        if self.is_running(task_id):
+            raise BusyError("任务正在执行，请稍后重试")
         if state.paused:
             raise ConflictError("任务已暂停，请先恢复")
         if state.task_status == TaskStatus.RUNNING:
@@ -108,7 +119,7 @@ class ExecutionService:
 
     async def resume(self, task_id: str) -> NewsTaskState:
         state = await self._tasks.get_task(task_id)
-        await self._ensure_idle(task_id, wait=True)
+        await self.wait_for_job(task_id)
         if not state.paused:
             raise ConflictError("任务未处于暂停状态")
 
@@ -144,7 +155,7 @@ class ExecutionService:
         revision_requirements: list[str] | None = None,
     ) -> NewsTaskState:
         await self._tasks.get_task(task_id)
-        await self._ensure_idle(task_id, wait=True)
+        await self.wait_for_job(task_id)
 
         payload: dict[str, Any] = {"decision": decision.value}
         if comments:
@@ -188,7 +199,7 @@ class ExecutionService:
         change_summary: str = "人工编辑",
     ) -> NewsTaskState:
         await self._tasks.get_task(task_id)
-        await self._ensure_idle(task_id, wait=True)
+        await self.wait_for_job(task_id)
         token = await self._acquire(task_id)
         started = False
         try:
@@ -268,7 +279,7 @@ class ExecutionService:
 
     async def confirm_delivery(self, task_id: str, *, confirmed: bool) -> NewsTaskState:
         await self._tasks.get_task(task_id)
-        await self._ensure_idle(task_id, wait=True)
+        await self.wait_for_job(task_id)
         token = await self._acquire(task_id)
         try:
             state = await self._tasks.get_task(task_id)
@@ -305,6 +316,17 @@ class ExecutionService:
         token: str,
         stream_factory,
     ) -> None:
+        try:
+            await self._run_workflow(job, stream_factory)
+        finally:
+            # Only the owning job may remove itself, after lock cleanup finishes.
+            try:
+                await self._tasks.release_lock(job.task_id, token)
+            finally:
+                if self._jobs.get(job.task_id) is job:
+                    self._jobs.pop(job.task_id, None)
+
+    async def _run_workflow(self, job: ExecutionJob, stream_factory) -> None:
         latest = job.latest_state
         fingerprint = self._fingerprint(latest)
         try:
@@ -355,9 +377,6 @@ class ExecutionService:
                 latest.touch()
                 await self._tasks.save_state(latest)
             await self._persist_reports(latest)
-            if self._jobs.get(job.task_id) is job:
-                self._jobs.pop(job.task_id, None)
-            await self._tasks.release_lock(job.task_id, token)
 
     async def _persist_reports(self, state: NewsTaskState) -> None:
         """把本次运行产生的核查 / 专项检查报告落库；失败不影响主流程。"""
@@ -403,20 +422,6 @@ class ExecutionService:
             state.current_stage,
             state.paused,
         )
-
-    async def _ensure_idle(self, task_id: str, *, wait: bool = False) -> None:
-        job = self._jobs.get(task_id)
-        if job is None:
-            return
-        handle = job.handle
-        if handle is not None and not handle.done():
-            if not wait:
-                raise BusyError("任务正在执行，请稍后重试")
-            try:
-                await asyncio.wait_for(asyncio.shield(handle), timeout=5)
-            except TimeoutError:
-                raise BusyError("任务正在执行，请稍后重试") from None
-        self._jobs.pop(task_id, None)
 
     async def _acquire(self, task_id: str) -> str:
         token = generate_id("LOCK")

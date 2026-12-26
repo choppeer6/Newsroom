@@ -139,6 +139,7 @@ def test_execute_twice_returns_conflict():
         task_id = create_task(client)
         client.post(f"{API}/{task_id}/execute")
         wait_for_status(client, task_id, "PENDING_REVIEW")
+        client.portal.call(client.app.state.execution_service.wait_for_job, task_id)
 
         repeat = client.post(f"{API}/{task_id}/execute")
 
@@ -292,6 +293,7 @@ def test_export_returns_markdown_when_materials_ready():
         task_id = create_task(client)
         assert client.post(f"{API}/{task_id}/execute").status_code == 202
         wait_for_status(client, task_id, "PENDING_REVIEW")
+        client.portal.call(client.app.state.execution_service.wait_for_job, task_id)
 
         response = client.get(f"{API}/{task_id}/delivery/export")
 
