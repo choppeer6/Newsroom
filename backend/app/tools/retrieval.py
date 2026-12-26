@@ -40,6 +40,7 @@ class RetrievalBatch:
 
     items: list[RetrievalItem] = field(default_factory=list)
     issues: list[str] = field(default_factory=list)
+    retryable: bool = True  # Whether retrying could resolve any reported issue.
 
     @property
     def failed(self) -> bool:
@@ -63,7 +64,10 @@ class WebRetrievalTool:
             # 未配置属于部署问题，需要明确抛出而不是静默降级。
             raise
         except SearchError as exc:
-            return RetrievalBatch(issues=[f"网络检索失败：{exc.message}"])
+            return RetrievalBatch(
+                issues=[f"网络检索失败：{exc.message}"],
+                retryable=exc.retryable,
+            )
 
         return RetrievalBatch(
             items=[
@@ -125,7 +129,7 @@ class HybridRetrievalTool:
     async def retrieve(self, query: str, max_results: int = 5) -> RetrievalBatch:
         tools = [tool for tool in (self._internal, self._web) if tool is not None]
         if not tools:
-            return RetrievalBatch(issues=["未配置任何检索工具"])
+            return RetrievalBatch(issues=["未配置任何检索工具"], retryable=False)
 
         results = await asyncio.gather(
             *(tool.retrieve(query, max_results=max_results) for tool in tools),
@@ -135,16 +139,20 @@ class HybridRetrievalTool:
         internal_items: list[RetrievalItem] = []
         web_items: list[RetrievalItem] = []
         issues: list[str] = []
+        retryable = False
         for tool, result in zip(tools, results):
             if isinstance(result, SearchNotConfiguredError):
                 issues.append(f"网络检索未配置：{result.message}")
                 continue
             if isinstance(result, BaseException):
                 issues.append(f"检索异常：{type(result).__name__}")
+                retryable = True
                 continue
             target = internal_items if tool is self._internal else web_items
             target.extend(result.items)
             issues.extend(result.issues)
+            if result.issues and result.retryable:
+                retryable = True
 
         # 内部资料优先，但为网络来源保留名额；两类结果按轮次交错，避免
         # 内部命中较多时把全部网页证据挤出结果集。
@@ -167,7 +175,7 @@ class HybridRetrievalTool:
             if len(unique) >= max_results:
                 break
 
-        return RetrievalBatch(items=unique, issues=issues)
+        return RetrievalBatch(items=unique, issues=issues, retryable=retryable)
 
 
 def research_sources_from_items(items: list[RetrievalItem], prefix: str) -> list:

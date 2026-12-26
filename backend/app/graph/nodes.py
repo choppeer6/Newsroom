@@ -204,12 +204,14 @@ def make_nodes(agents: WorkflowAgents, *, max_revision_rounds: int) -> dict[str,
                 previous_draft=state.edited_article or state.draft_article,
             )
         )
+        summary = [f"来源 {len(output.sources)} 条"] if output.draft else []
+        summary.extend(output.retrieval_issues)
         logs = _log(
             state,
             AgentName.REPORTER,
             output.status,
             started,
-            output_summary=f"来源 {len(output.sources)} 条" if output.draft else None,
+            output_summary="；".join(summary) or None,
             error_message=output.error.message if output.error else None,
         )
         if output.status == AgentStatus.FAILED:
