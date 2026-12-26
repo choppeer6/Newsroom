@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, Path, Query, Request
 from fastapi.responses import Response
 
 from app.api.deps import get_article_service, get_execution_service, get_task_service
-from app.api.response import ok
+from app.api.response import article_attachment, ok
 from app.schemas.api import ApiResponse, TaskDetail
 from app.schemas.article import (
     ArticleVersion,
@@ -11,7 +11,8 @@ from app.schemas.article import (
     ManualEditRequest,
 )
 from app.schemas.domain import ArticleContent
-from app.services.article_service import ArticleService, ExportFormat
+from app.services.article_export import ExportFormat
+from app.services.article_service import ArticleService
 from app.services.execution_service import ExecutionService
 from app.services.task_service import TaskService
 
@@ -75,13 +76,4 @@ async def export_article(
     format: ExportFormat = Query(default="txt"),
     service: ArticleService = Depends(get_article_service),
 ) -> Response:
-    exported = await service.export(task_id, format=format)
-    return Response(
-        content=exported.content,
-        media_type=exported.media_type,
-        headers={
-            "Content-Disposition": f'attachment; filename="{exported.filename}"',
-            "X-Article-Version": str(exported.version),
-            "Cache-Control": "no-store",
-        },
-    )
+    return article_attachment(await service.export(task_id, format=format))

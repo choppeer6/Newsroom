@@ -1,6 +1,6 @@
 # B 模块：稿件版本、人工编辑与文件导出
 
-本说明对应分支 `feature/b-article-version-export`。所有接口使用正式任务路径 `/api/news/tasks`；临时 `/demo` 的任务保存在另一套内存运行器中，不能使用这些稿件接口。
+版本查询与手动编辑使用正式任务路径 `/api/news/tasks`。正式任务和 `/demo` 临时任务都有独立的下载入口，导出格式和审核规则一致。
 
 ## 1. 本地运行
 
@@ -71,22 +71,38 @@ PUT 返回 202 表示已经接受并开始重新核查，不代表新稿已经�
 
 ## 4. 文件导出
 
-```text
-GET /api/news/tasks/{task_id}/article/export?format=txt
-GET /api/news/tasks/{task_id}/article/export?format=md
-```
+### 在页面上下载
 
-只支持 `txt`（默认）和 `md`，其他格式返回 400。仅待复核、已交付任务可导出；必须有主编或人工批准，事实核查不得为 `FAILED`，专项检查不得为 `BLOCKED`，稿件、报告和交付包的编号与版本必须一致。
+- 联调台用户打开 [采编工作台](http://127.0.0.1:8000/demo) 并登录。任务进入“待复核与导出”后，选择格式并点击“下载稿件”，或点击“下载交付包 ZIP”。确认交付后，“交付完成”区域仍可下载。后端重启会清除临时任务，请先保存需要的文件。
+- 正式任务用户在 Vue 的“我的任务”列表中，找到“待复核”或“已交付”的任务，选择格式后点击“下载”。联调台的临时任务不会出现在这个列表中。
+- 浏览器会保存到下载目录或提示选择位置。Windows 下可按 `Ctrl+J` 查找文件。确认交付不会自动下载，下载也不会改变任务状态、触发模型调用或对外发布。
 
-正文从交付包绑定的历史版本读取，并与当前审核内容核对，不能任意选择一个历史版本导出为审核稿。人工编辑期间旧包已清空，导出返回 409；重新审核通过后导出新版本。
+### 文件内容
 
-成功响应为 UTF-8 文件字节，JSON 统一响应只用于错误：
+| 格式 | 内容 |
+| --- | --- |
+| `docx` | 可编辑的 Word 稿件，含标题、正文和参考来源。换行转为 Word 段落，网页来源可点击 |
+| `txt` | UTF-8 纯文本。标题、正文和参考来源之间各隔一个空行 |
+| `md` | UTF-8 Markdown。标题前加 `# `，参考来源标题为 `## 参考来源` |
+| `zip` | 上述三种稿件和 `交付材料.md`。交付材料包含任务、稿件、版本、材料包编号、来源清单、两份报告的编号与核查摘要 |
 
-- 文件名：`newsroom_{article_id}_v{version}.txt` 或 `.md`；
-- 响应头：`Content-Disposition: attachment`、`X-Article-Version`、`Cache-Control: no-store`；
-- TXT 格式为标题、两个换行、正文，再附“参考来源”；Markdown 在标题前增加 `# `，来源标题为 `## 参考来源`；正文不作任何改写；
-- 参考来源严格按交付包 `source_ids` 的顺序列出来源编号、标题、URL；已有发布机构、发布时间时一并保留。交付包来源为空、缺失或编号重复时返回 409，不输出不完整文件；
-- 导出不确认交付、不修改稿件、不调用 LLM，也不对外发布。下载前后任务可以一直为 `PENDING_REVIEW`。
+文件名为 `newsroom_{article_id}_v{version}.{format}`。来源按交付包绑定的顺序列出，保留来源编号、标题、网页地址或内部资料定位信息，以及可用的发布机构和时间。导出不会改写审核稿的措辞。
+
+### 接口与校验
+
+所有下载都使用当前用户的 `Authorization: Bearer <access_token>`。在 Swagger 中测试时先登录并点 Authorize 填入令牌。仅开发环境提供临时任务接口。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/news/tasks/{task_id}/article/export?format=docx` | 正式任务 |
+| GET | `/api/news/demo/tasks/{task_id}/article/export?format=docx` | 联调台临时任务 |
+| GET | `/api/news/tasks/{task_id}/delivery/export` | 原有 Markdown 交付材料接口，与 ZIP 中的交付材料一致 |
+
+前两个接口的 `format` 可选上表四种值，省略时仍默认 `txt`。成功返回附件，响应头含 `Content-Disposition`、`X-Article-Version`、`Cache-Control: no-store` 和 `X-Export-Not-Published: true`。错误返回 JSON，前端显示提示。
+
+仅 `PENDING_REVIEW` 和 `DELIVERED` 可导出。必须有主编或人工批准，事实核查不能为 `FAILED`，专项检查不能为 `BLOCKED`。正式任务从历史版本读取，临时任务在生成交付包时保留只读稿件快照。下载时核对任务、稿件版本、标题、正文、报告及来源。人工修改会使旧包失效，重新审核通过后才能下载新稿。
+
+不支持的格式返回 400，登录失效返回 401，普通用户访问他人的任务返回 404。尚未审核、版本不一致、来源缺失或重复、执行锁占用时返回 409。
 
 ## 5. 与 C、D 模块的接入边界
 

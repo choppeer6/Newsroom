@@ -2,6 +2,7 @@
 import { onMounted, ref } from 'vue'
 import { api, errorMessage, type Result } from '../api/auth'
 import { useAuth } from '../stores/auth'
+import ArticleDownload from '../components/ArticleDownload.vue'
 
 interface Task {
   task_id: string
@@ -13,6 +14,7 @@ const statuses: Record<string, string> = {
   CREATED: '已创建', RUNNING: '执行中', HUMAN_REVIEW: '人工审核', PENDING_REVIEW: '待复核',
   DELIVERED: '已交付', FAILED: '执行失败', TERMINATED: '已终止',
 }
+const canDownload = (task: Task) => task.status === 'PENDING_REVIEW' || task.status === 'DELIVERED'
 const store = useAuth()
 const rows = ref<Task[]>([])
 const total = ref(0)
@@ -52,8 +54,15 @@ onMounted(() => load(1))
       <li v-for="task in rows" :key="task.task_id">
         <div>{{ task.topic }}<small>{{ new Date(task.updated_at).toLocaleString('zh-CN') }}</small></div>
         <span>{{ statuses[task.status] || task.status }}</span>
+        <ArticleDownload
+          v-if="canDownload(task)"
+          :task-id="task.task_id"
+        />
       </li>
     </ul>
+    <small v-if="rows.some(canDownload)">
+      交付包包含 Word、Markdown、TXT 稿件和带核查摘要的交付材料。下载不会对外发布。
+    </small>
     <nav v-if="total > 10">
       <button :disabled="busy || page === 1" @click="load(page - 1)">上一页</button>
       {{ page }} / {{ Math.ceil(total / 10) }}
@@ -65,3 +74,7 @@ onMounted(() => load(1))
     </div>
   </section>
 </template>
+
+<style scoped>
+li > span { margin-left: auto; }
+</style>

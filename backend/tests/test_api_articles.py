@@ -1,6 +1,9 @@
 import time
+from io import BytesIO
+from zipfile import ZipFile
 
 import pytest
+from docx import Document
 from tests.auth_client import TestClient
 
 from app.graph.nodes import create_default_agents
@@ -188,7 +191,8 @@ def test_edit_confirm_and_cancel_respect_same_task_lock():
 
 @pytest.mark.parametrize("corruption", [
     "package_version", "report_id", "article_id", "approval", "failed_fact",
-    "blocked_special", "body", "missing_history",
+    "blocked_special", "body", "missing_history", "package_content", "package_title",
+    "package_source",
 ])
 def test_export_rejects_inconsistent_delivery(corruption, monkeypatch):
     with make_client() as client:
@@ -209,6 +213,12 @@ def test_export_rejects_inconsistent_delivery(corruption, monkeypatch):
             state.special_check_report.result = SpecialCheckResult.BLOCKED
         elif corruption == "body":
             state.edited_article.content = "绕过版本保存篡改的正文"
+        elif corruption == "package_content":
+            state.delivery_package.content = "旧正文"
+        elif corruption == "package_title":
+            state.delivery_package.title = "旧标题"
+        elif corruption == "package_source":
+            state.delivery_package.sources[0].url = "https://wrong.example.com/"
         elif corruption == "missing_history":
             client.app.state.task_service._store._versions.clear()
 
@@ -216,9 +226,10 @@ def test_export_rejects_inconsistent_delivery(corruption, monkeypatch):
             return state
         # Simulate inconsistent upstream data without weakening production validators.
         monkeypatch.setattr(tasks, "get_task", corrupted_get)
-        response = client.get(f"{API}/{task_id}/article/export")
-        assert response.status_code == 409, response.text
-        assert "content-disposition" not in response.headers
+        for suffix in ("article/export", "article/export?format=zip", "delivery/export"):
+            response = client.get(f"{API}/{task_id}/{suffix}")
+            assert response.status_code == 409, response.text
+            assert "content-disposition" not in response.headers
         assert client.portal.call(tasks.try_acquire_lock, task_id, "released")
         client.portal.call(tasks.release_lock, task_id, "released")
 
@@ -236,6 +247,7 @@ def test_sql_article_api_survives_restart_and_exports_same_file(db_settings):
         wait_idle(client, task_id)
         history = client.get(f"{prefix}/versions").json()["data"]
         exported = client.get(f"{prefix}/export").content
+        archive = client.get(f"{prefix}/export?format=zip").content
         assert len(history["items"]) == 3
 
     with TestClient(create_app(settings=db_settings)) as client:
@@ -244,3 +256,68 @@ def test_sql_article_api_survives_restart_and_exports_same_file(db_settings):
         response = client.get(f"{prefix}/export")
         assert response.status_code == 200, response.text
         assert response.content == exported
+        assert client.get(f"{prefix}/export?format=zip").content == archive
+
+
+def test_word_and_bundle_follow_manual_revision_and_preserve_sources():
+    with make_client([*HAPPY_RESPONSES, EXTRACT, VERIFY, APPROVE]) as client:
+        task_id = ready_task(client)
+        prefix = f"{API}/{task_id}"
+        edit = {**EDIT_REQUEST, "content": "  第一段有缩进。\r\n\r\n第二段\t保留空格。  "}
+        assert client.put(f"{prefix}/article", json=edit).status_code == 202
+        wait_for_status(client, task_id, "PENDING_REVIEW")
+        wait_idle(client, task_id)
+        before = client.get(prefix).json()["data"]
+        package = client.get(f"{prefix}/delivery").json()["data"]
+        files = {}
+        for fmt in ("docx", "txt", "md", "zip"):
+            response = client.get(f"{prefix}/article/export?format={fmt}")
+            assert response.status_code == 200, response.text
+            assert response.headers["x-article-version"] == "3"
+            assert response.headers["x-export-not-published"] == "true"
+            assert response.headers["cache-control"] == "no-store"
+            assert response.headers["content-disposition"].endswith(f'_v3.{fmt}"')
+            files[fmt] = response.content
+        document = Document(BytesIO(files["docx"]))
+        paragraphs = [p.text for p in document.paragraphs]
+        assert paragraphs[0] == edit["title"]
+        assert "\n".join(paragraphs[1:paragraphs.index("参考来源")]) == edit["content"].replace("\r\n", "\n")
+        assert "[SRC_0001]" in paragraphs[-1]
+        assert document.paragraphs[-1].hyperlinks[0].url == package["sources"][0]["url"]
+        assert edit["content"].encode() in files["txt"]
+        with ZipFile(BytesIO(files["zip"])) as bundle:
+            assert len(bundle.namelist()) == 4
+            for fmt in ("txt", "md", "docx"):
+                name = f'newsroom_{package["article_id"]}_v3.{fmt}'
+                assert bundle.read(name) == files[fmt]
+            summary = bundle.read("交付材料.md")
+            assert summary == client.get(f"{prefix}/delivery/export").content
+            for field in ("package_id", "fact_check_report_id", "special_check_report_id"):
+                assert package[field].encode() in summary
+        assert client.get(prefix).json()["data"] == before
+        assert client.post(f"{prefix}/delivery/confirm", json={"confirmed": True}).is_success
+        assert client.get(f"{prefix}/article/export?format=zip").content == files["zip"]
+
+
+def test_internal_source_locator_instead_of_null_url():
+    with make_client() as client:
+        task_id = ready_task(client)
+        tasks = client.app.state.task_service
+        state = client.portal.call(tasks.get_task, task_id)
+        source = state.research_sources[0]
+        source.url = None
+        source.document_id, source.chunk_id = "DOC_102", "CH_03"
+        state.delivery_package.sources = [source]
+        client.portal.call(tasks.save_state, state)
+        prefix = f"{API}/{task_id}/article/export"
+        response = client.get(f"{prefix}?format=zip")
+        assert response.is_success, response.text
+        with ZipFile(BytesIO(response.content)) as bundle:
+            for name in bundle.namelist():
+                data = bundle.read(name)
+                if name.endswith(".docx"):
+                    text = Document(BytesIO(data)).paragraphs[-1].text
+                else:
+                    text = data.decode()
+                assert "file:DOC_102#CH_03" in text
+                assert "URL: None" not in text

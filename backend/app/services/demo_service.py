@@ -12,8 +12,12 @@ from app.core.errors import ConflictError, NotFoundError
 from app.core.utils import generate_id
 from app.graph.state import NewsTaskState
 from app.graph.workflow import NewsroomWorkflow, WorkflowResult
+from app.schemas.article import ArticleVersion
 from app.schemas.domain import TaskRequirements
 from app.schemas.enums import HumanDecision, TaskStatus, WorkflowStage
+from app.services.article_export import ArticleExport, ExportFormat, render_export
+from app.services.article_history import snapshot_article
+from app.services.article_service import approved_package
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +33,7 @@ class DemoJob:
     error: str | None = None
     interrupt: dict[str, Any] | None = None
     handle: asyncio.Task[None] | None = None
+    approved_article: ArticleVersion | None = None
 
 
 class DemoService:
@@ -106,6 +111,13 @@ class DemoService:
             job.state.touch()
         return job
 
+    async def export(self, task_id: str, *, format: ExportFormat) -> ArticleExport:
+        job = self._get(task_id)
+        if self._phase(job) not in {"pending_review", "delivered"}:
+            raise ConflictError("当前任务尚未完成审核，不能导出审核稿")
+        package = approved_package(task_id, job.state, job.approved_article)
+        return await asyncio.to_thread(render_export, package, format)
+
     def snapshot(self, task_id: str) -> dict[str, Any]:
         job = self._get(task_id)
         state = job.state
@@ -142,6 +154,7 @@ class DemoService:
                     "source_id": source.source_id,
                     "title": source.title,
                     "url": source.url,
+                    "locator": source.locator,
                     "publisher": source.publisher,
                 }
                 for source in state.research_sources
@@ -242,6 +255,10 @@ class DemoService:
     def _apply(job: DemoJob, result: WorkflowResult) -> None:
         job.state = result.state
         job.interrupt = result.interrupt
+        # Demo jobs have no history table. Freeze the approved text before confirmation.
+        job.approved_article = (
+            snapshot_article(result.state) if result.state.delivery_package else None
+        )
 
     @staticmethod
     def _phase(job: DemoJob) -> str:

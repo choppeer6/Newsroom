@@ -91,9 +91,12 @@
     border: 1px solid var(--line); border-radius: 12px;
     background: var(--line); overflow: hidden;
   }
-  @media (min-width: 1280px) { .pipeline { grid-template-columns: repeat(10, 1fr); } }
+  @media (min-width: 1280px) {
+    .pipeline { grid-template-columns: repeat(11, minmax(0, 1fr)); }
+    .pipeline li { text-align: center; }
+  }
   .pipeline li {
-    background: var(--card); padding: 10px 12px; font-size: 12px; color: var(--muted);
+    background: var(--card); padding: 10px 7px; font-size: 12px; color: var(--muted);
     position: relative; white-space: nowrap;
   }
   .pipeline li .dot {
@@ -122,6 +125,22 @@
     background: var(--card); border: 1px solid var(--line); border-left: 4px solid var(--amber);
     border-radius: 12px; padding: 16px 18px;
   }
+  .delivery-head, .downloads, .file-choices, .delivery-meta {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 10px;
+  }
+  .delivery-head, .downloads { justify-content: space-between; }
+  .delivery-head h3 { margin: 0; font-size: 17px; }
+  .delivery-head .actions { margin: 0; }
+  .delivery-meta { color: var(--muted); font-size: 12px; margin: 8px 0 14px; }
+  .delivery-meta code { color: var(--ink); }
+  .downloads { border-top: 1px solid var(--line); padding-top: 14px; }
+  .downloads strong { display: block; font-size: 14px; }
+  .downloads small { color: var(--muted); font-size: 12px; }
+  .downloads select { margin: 0; width: auto; font-size: 13px; }
+  .downloads .btn { padding: 8px 12px; font-size: 13px; }
+  .downloads .btn.ghost { border-color: var(--line); }
+  .file-result:not(:empty) { margin-top: 10px; color: var(--green); font-size: 13px; }
+  .file-result.error { color: var(--accent); }
   .callout.confirm { border-left-color: var(--blue); }
   .callout.fail { border-left-color: var(--accent); }
   .callout.done { border-left-color: var(--green); }
@@ -401,7 +420,7 @@ let session = null;
 let formMode = "login";
 const form = $("account-form");
 
-async function request(path, options = {}) {
+async function request(path, options = {}, download = false) {
   const active = session;
   const headers = { ...options.headers };
   if (options.body) headers["Content-Type"] = "application/json";
@@ -409,6 +428,11 @@ async function request(path, options = {}) {
   const res = await fetch("/api/news" + path, {
     ...options, headers, signal: active?.controller.signal
   });
+  if (download && res.ok) {
+    const blob = await res.blob();
+    if (active !== session) throw new DOMException("会话已切换", "AbortError");
+    return { blob, headers: res.headers };
+  }
   const body = await res.json().catch(() => null);
   if (active && res.status === 401 && active === session) {
     leaveWorkspace("登录已失效，请重新登录。");
@@ -577,9 +601,8 @@ function renderPipeline(snap) {
   }
   $("pipeline").innerHTML = STAGES.map(([key, label], index) => {
     let cls = "";
-    if (current === index) cls = failed ? "failed" : "active";
-    else if (current > index) cls = "done";
-    else if (snap && snap.task_status === "DELIVERED" && key === "delivered") cls = "done";
+    if (snap?.task_status === "DELIVERED" || current > index) cls = "done";
+    else if (current === index) cls = failed ? "failed" : "active";
     return `<li class="${cls}"><span class="dot"></span>${label}</li>`;
   }).join("");
 }
@@ -624,22 +647,74 @@ function reviewCard(snap) {
 }
 
 function deliveryCard(snap) {
-  const dlv = snap.delivery || {};
+  const delivered = snap.phase === "delivered";
+  const article = snap.article;
+  const dlv = snap.delivery;
+  if (!article || !dlv || dlv.article_version !== article.version) {
+    return '<div class="callout fail">交付材料与稿件版本不一致，请刷新后重试。</div>';
+  }
   return `
-    <div class="callout confirm">
-      <h3>待复核与导出</h3>
-      <p class="lead">${esc(dlv.note || "交付材料已准备，请复核后导出。")}</p>
-      <dl class="kv">
-        <dt>稿件</dt><dd>${esc(snap.article ? snap.article.title : "—")}</dd>
-        <dt>编号</dt><dd><code>${esc(snap.article ? snap.article.article_id : "—")}</code></dd>
-        <dt>版本</dt><dd>v${esc(snap.article ? snap.article.version : "—")}</dd>
-        <dt>材料包</dt><dd><code>${esc(dlv.package_id || "—")}</code></dd>
-      </dl>
-      <div class="actions">
-        <button class="btn success" id="confirm-yes" type="button">确认交付</button>
-        <button class="btn ghost" id="confirm-no" type="button">暂不交付</button>
+    <div class="callout ${delivered ? "done" : "confirm"}">
+      <div class="delivery-head">
+        <h3>${delivered ? "交付完成" : "待复核与导出"}</h3>
+        ${delivered ? "" : `<div class="actions">
+          <button class="btn success" id="confirm-yes" type="button">确认交付</button>
+          <button class="btn ghost" id="confirm-no" type="button">暂不交付</button>
+        </div>`}
       </div>
+      <div class="delivery-meta">
+        <span>稿件 <code>${esc(article.article_id)}</code></span>
+        <span>版本 <code>v${esc(article.version)}</code></span>
+        <span>材料包 <code>${esc(dlv.package_id)}</code></span>
+      </div>
+      <div class="downloads">
+        <div>
+          <strong>${esc(article.title)}</strong>
+          <small>交付包包含三种格式的稿件、参考来源和核查摘要。</small>
+        </div>
+        <div class="file-choices">
+          <select id="export-format" aria-label="稿件格式">
+            <option value="docx">Word (.docx)</option>
+            <option value="md">Markdown (.md)</option>
+            <option value="txt">纯文本 (.txt)</option>
+          </select>
+          <button class="btn" type="button" id="export-article">下载稿件</button>
+          <button class="btn ghost" type="button" id="export-zip">下载交付包 ZIP</button>
+        </div>
+      </div>
+      <div class="file-result" id="export-result" role="status"></div>
+      <p class="hint">确认交付和下载都不会对外发布。后端重启后会清除临时任务，请及时下载。</p>
     </div>`;
+}
+
+async function downloadFile(snap, format) {
+  const result = $("export-result");
+  const controls = $("attention").querySelectorAll("button, select");
+  if (submitting || $("export-article").disabled) return;
+  controls.forEach(control => control.disabled = true);
+  result.classList.remove("error");
+  result.textContent = "正在准备文件…";
+  try {
+    const path = `/demo/tasks/${encodeURIComponent(snap.task_id)}/article/export?format=${format}`;
+    const { blob, headers } = await request(path, {}, true);
+    if (!result.isConnected || snap.task_id !== taskId) return;
+    const filename = headers.get("Content-Disposition")?.match(/filename="([^"]+)"/i)?.[1];
+    if (!filename || headers.get("X-Article-Version") !== String(snap.article.version)) {
+      throw new Error("下载文件与当前版本不一致，请刷新后重试。");
+    }
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = filename;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+    result.textContent = `已发起下载，按 Ctrl+J 可查看文件 ${filename}`;
+  } catch (err) {
+    if (err.name === "AbortError") return;
+    result.classList.add("error");
+    result.textContent = err instanceof TypeError ? "下载失败，请检查网络后重试。" : err.message;
+  } finally {
+    controls.forEach(control => control.disabled = false);
+  }
 }
 
 function outcomeCard(snap) {
@@ -653,13 +728,6 @@ function outcomeCard(snap) {
   }
   if (snap.task_status === "TERMINATED") {
     return `<div class="callout fail"><h3>任务已终止</h3><p class="lead">本次采编流程已终止。</p></div>`;
-  }
-  if (snap.task_status === "DELIVERED") {
-    return `
-      <div class="callout done">
-        <h3>交付完成</h3>
-        <p class="lead">稿件 v${esc(snap.article ? snap.article.version : "—")} 已确认交付，用户可自行导出与提交。</p>
-      </div>`;
   }
   return "";
 }
@@ -683,10 +751,12 @@ function renderAttention(snap) {
       fields.style.display = ["REQUEST_EDIT", "REQUEST_RESEARCH"].includes(checked.value) ? "block" : "none";
     }
     form.addEventListener("submit", submitReview);
-  } else if (snap.phase === "pending_review") {
+  } else if (snap.phase === "pending_review" || snap.phase === "delivered") {
     box.innerHTML = deliveryCard(snap);
-    $("confirm-yes").addEventListener("click", () => submitConfirm(true));
-    $("confirm-no").addEventListener("click", () => submitConfirm(false));
+    $("confirm-yes")?.addEventListener("click", () => submitConfirm(true));
+    $("confirm-no")?.addEventListener("click", () => submitConfirm(false));
+    $("export-article")?.addEventListener("click", () => downloadFile(snap, $("export-format").value));
+    $("export-zip")?.addEventListener("click", () => downloadFile(snap, "zip"));
   } else {
     box.innerHTML = outcomeCard(snap);
   }
@@ -770,7 +840,8 @@ function renderSources(snap) {
     <h3>信息来源<span class="meta">${sources.length} 条</span></h3>
     <ul class="sources">${shown.map((item, index) => `
       <li><span class="idx">${String(index + 1).padStart(2, "0")}</span>
-        <span><a href="${esc(item.url)}" target="_blank" rel="noreferrer">${esc(item.title)}</a>
+        <span>${item.url ? `<a href="${esc(item.url)}" target="_blank" rel="noreferrer">${esc(item.title)}</a>`
+          : `${esc(item.title)} <span class="pub">${esc(item.locator || "内部资料")}</span>`}
         ${item.publisher ? `<span class="pub"> · ${esc(item.publisher)}</span>` : ""}</span></li>`).join("")}
     </ul>${more}`;
 }
