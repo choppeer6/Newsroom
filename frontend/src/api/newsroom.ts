@@ -11,6 +11,7 @@ export const newsroomApi = {
   },
   getTask: (taskId: string) => api.get<TaskDetail>(`/tasks/${taskId}`),
   execute: (taskId: string) => api.post<TaskDetail>(`/tasks/${taskId}/execute`),
+  retry: (taskId: string) => api.post<TaskDetail>(`/tasks/${taskId}/retry`),
   pause: (taskId: string) => api.post<TaskDetail>(`/tasks/${taskId}/pause`),
   resume: (taskId: string) => api.post<TaskDetail>(`/tasks/${taskId}/resume`),
   cancel: (taskId: string) => api.post<TaskSummary>(`/tasks/${taskId}/cancel`),
